@@ -1,25 +1,58 @@
 """Proxmox VE API client (read-only by default) and helpers that summarize its data."""
 import requests
 import urllib3
+from requests.adapters import HTTPAdapter
 
 
 class ProxmoxError(Exception):
     """Raised when the Proxmox API cannot be reached or rejects a request."""
 
 
+class _PinAdapter(HTTPAdapter):
+    """Accepts a self-signed certificate only if its SHA-256 fingerprint matches (certificate pinning)."""
+
+    def __init__(self, fingerprint, **kwargs):
+        self._fingerprint = fingerprint
+        super().__init__(**kwargs)
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["assert_fingerprint"] = self._fingerprint
+        super().init_poolmanager(*args, **kwargs)
+
+
+def normalize_pin(pin):
+    """'AA:BB:..' or 'aabb..' (64 hex digits) -> 'AA:BB:..'; None for an empty value; ValueError for anything else."""
+    if not pin:
+        return None
+    hexa = str(pin).replace(":", "").replace(" ", "").strip()
+    if len(hexa) != 64 or any(c not in "0123456789abcdefABCDEF" for c in hexa):
+        raise ValueError("pin_sha256 must be a SHA-256 fingerprint (64 hex digits)")
+    hexa = hexa.upper()
+    return ":".join(hexa[i:i + 2] for i in range(0, 64, 2))
+
+
 class ProxmoxClient:
-    def __init__(self, host, token_id, token_secret, port=8006, verify_ssl=False, timeout=5, scheme="https"):
+    def __init__(self, host, token_id, token_secret, port=8006, verify_ssl=False, timeout=5, scheme="https", pin_sha256=None):
         self.base = f"{scheme}://{host}:{port}/api2/json"
+        self.pin = normalize_pin(pin_sha256)
         self.verify = verify_ssl
         self.timeout = timeout
         self.headers = {"Authorization": f"PVEAPIToken={token_id}={token_secret}"}
-        if not verify_ssl:
+        self._session = None
+        if self.pin:                                     # pinned: a self-signed certificate is fine, but only this exact one
+            self._session = requests.Session()
+            self._session.mount("https://", _PinAdapter(self.pin))
+        elif not verify_ssl:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     def _request(self, method, path, data=None):
         try:
-            r = requests.request(method, self.base + path, headers=self.headers, data=data,
-                                 verify=self.verify, timeout=self.timeout)
+            if self._session is not None:
+                r = self._session.request(method, self.base + path, headers=self.headers, data=data,
+                                          verify=False, timeout=self.timeout)
+            else:
+                r = requests.request(method, self.base + path, headers=self.headers, data=data,
+                                     verify=self.verify, timeout=self.timeout)
             r.raise_for_status()
             return r.json()["data"]
         except requests.HTTPError as e:

@@ -6,6 +6,10 @@ proxmox:
   token_id: "purrmox@pve!dash"     # user@realm!tokenname (read-only: PVEAuditor role)
   token_secret: "REPLACE-WITH-THE-TOKEN-SECRET"
   verify_ssl: false                # set to true if Proxmox has a valid certificate
+  # Safer than verify_ssl: false for a self-signed certificate: only accept this exact certificate.
+  # Get the fingerprint with:
+  #   openssl s_client -connect pve.example.lan:8006 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+  # pin_sha256: "AA:BB:CC:...:ZZ"
   timeout: 5
 
 listen:

@@ -28,7 +28,7 @@ def create_app(cfg, history_path="history.db"):
     """Build the Flask app and its background workers from a configuration dictionary."""
     px = cfg["proxmox"]
     client_args = dict(host=px["host"], port=px.get("port", 8006), verify_ssl=px.get("verify_ssl", False),
-                       scheme=px.get("scheme", "https"))
+                       scheme=px.get("scheme", "https"), pin_sha256=px.get("pin_sha256"))
     client = ProxmoxClient(token_id=px["token_id"], token_secret=px["token_secret"],
                            timeout=px.get("timeout", 5), **client_args)
 
