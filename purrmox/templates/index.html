@@ -104,7 +104,25 @@
              border-radius:14px; padding:14px 16px; box-shadow:var(--shadow); max-height:360px; overflow:auto; }
   .res { font-size:12.5px; } .res .rt { display:flex; justify-content:space-between; margin-bottom:3px; }
   .res.hot .rt b { color:var(--warn); } .res.crit .rt b { color:var(--bad); }
+  .tabs { position:sticky; top:0; z-index:5; display:flex; gap:6px; padding:8px 0; margin:-8px 0 14px; background:var(--bg); }
+  .tab { cursor:pointer; padding:9px 18px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--muted); font-size:14px; font-weight:600; }
+  .tab.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .pane { display:none; } .pane.on { display:block; }
+  .app .ibtn { display:none; border:0; background:transparent; color:var(--muted); font-size:17px; cursor:pointer; padding:2px 5px; line-height:1; }
+  .app .ibtn:hover { color:var(--accent); }
+  .app .ibtn.more { display:inline; }
+  .app .star.is { color:var(--warn); }
+  @media (hover:hover) { a.app:hover .star, div.app:hover .star { display:inline; } }
+  body.editing .app .star { display:inline; }
+  #menu { position:absolute; z-index:20; display:none; flex-direction:column; gap:6px; padding:8px; min-width:150px; background:var(--card); border:1px solid var(--accent); border-radius:12px; box-shadow:var(--shadow); }
+  #menu.on { display:flex; }
+  .event { display:flex; gap:12px; align-items:flex-start; padding:11px 15px; margin-bottom:8px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  .event .dot { margin-top:5px; } .event .dot.info { background:var(--accent); }
+  .event .when { margin-left:auto; color:var(--muted); font-size:12px; white-space:nowrap; }
+  .event .msg { color:var(--muted); font-size:12.5px; white-space:pre-line; }
   @media (max-width:640px) {
+    .tab { flex:1; padding:11px 6px; }
+    .right a[href^="/api/export"] { display:none; }
     body { padding:16px 12px 40px; }
     .apps { grid-template-columns:repeat(2,1fr); gap:8px; }
     a.app { padding:12px 11px; min-height:56px; }
@@ -179,32 +197,36 @@
     <a class="btn" href="/api/export.md" title="Inventory as Markdown">Export MD</a>
     <a class="btn" href="/api/export.json" title="Inventory as JSON">Export JSON</a>
     <button class="btn" id="theme">Theme</button>
-    <a class="btn" id="logout" href="/logout" style="display:none">Uitloggen</a>
+    <a class="btn" id="logout" href="/logout" style="display:none">Sign out</a>
   </div>
 </header>
 
 <div id="err" class="err"></div>
+<nav class="tabs" id="tabs"><button class="tab" data-tab="home">Home</button><button class="tab" data-tab="server">Server</button><button class="tab" data-tab="alerts">Alerts</button></nav>
+<section class="pane" id="pane-home">
 <div class="toolbar2">
-  <input class="search" id="appq" placeholder="Zoek app... (Enter opent de eerste)" autocomplete="off">
-  <button class="btn" id="editBtn">Bewerken</button>
+  <input class="search" id="appq" placeholder="Search apps... (Enter opens the first)" autocomplete="off">
+  <button class="btn" id="editBtn">Edit</button>
 </div>
 <form class="addform" id="addForm">
-  <input id="aGroup" list="groupList" placeholder="Groep" required><datalist id="groupList"></datalist>
-  <input id="aName" placeholder="Naam" required>
+  <input id="aGroup" list="groupList" placeholder="Group" required><datalist id="groupList"></datalist>
+  <input id="aName" placeholder="Name" required>
   <input id="aLink" placeholder="https://..." required style="flex:1 1 200px">
-  <input id="aIcon" placeholder="Icoon (emoji)" style="width:110px">
-  <button class="btn" type="submit">Toevoegen</button>
-  <button class="btn" type="button" id="restoreBtn" title="Verborgen apps terugzetten">Herstel verborgen</button>
+  <input id="aIcon" placeholder="Icon (emoji)" style="width:110px">
+  <button class="btn" type="submit">Add</button>
+  <button class="btn" type="button" id="restoreBtn" title="Bring hidden apps back">Restore hidden</button>
 </form>
 <div id="appwrap" style="display:none"><div id="apps"></div></div>
 <div id="widgetwrap" style="display:none"><h2>Live</h2><div id="widgets" class="wgrid"></div></div>
 
+</section>
+<section class="pane" id="pane-server">
 <h2>Proxmox</h2>
 <div class="tiles" id="tiles"></div>
 
 <div id="bmwrap" style="display:none"><h2>Bookmarks</h2><div class="bm" id="bm"></div></div>
 
-<div id="reswrap" style="display:none"><h2>Opslag en geheugen</h2><div class="reslist" id="res"></div></div>
+<div id="reswrap" style="display:none"><h2>Storage and memory</h2><div class="reslist" id="res"></div></div>
 
 <h2>Nodes</h2>
 <div id="nodes" class="grid"></div>
@@ -233,6 +255,12 @@
   </table>
 </div>
 <footer>Click a row for details. Read-only unless actions are enabled.</footer>
+</section>
+<section class="pane" id="pane-alerts">
+<h2>Alert history (30 days)</h2>
+<div id="events"></div>
+</section>
+<div id="menu"></div>
 <div id="toast"></div>
 
 <script>
@@ -303,9 +331,51 @@ function bkBadge(d, gid) {
   if (!gid || !d.backups_available) return "";
   const g = d.guests.find(x => x.id === gid);
   if (!g) return "";
-  if (!g.backup) return '<span class="bk bad">geen back-up</span>';
+  if (!g.backup) return '<span class="bk bad">no backup</span>';
   const h = (d.now - g.backup.last) / 3600;
-  return '<span class="bk ' + (h > d.backup_hours ? "warn" : "") + '" title="Laatste back-up">back-up ' + age(h) + '</span>';
+  return '<span class="bk ' + (h > d.backup_hours ? "warn" : "") + '" title="Last backup">backup ' + age(h) + '</span>';
+}
+
+const ACTION_NAMES = { start: "Start", reboot: "Restart", shutdown: "Shut down" };
+function canControl(d, gid) {
+  return !!gid && (d.actions || []).length > 0 && !(d.protected || []).includes(gid) && d.guests.some(g => g.id === gid);
+}
+function sharedApps(d, gid) { return (d.apps || []).flatMap(g => g.items).filter(i => i.guest === gid).map(i => i.name); }
+async function runAction(act, id, name) {
+  const apps = sharedApps(DATA, id);
+  const also = apps.length > 1 ? "\nThis affects: " + apps.join(", ") : "";
+  if (!confirm(ACTION_NAMES[act] + " " + name + " (" + id + ")?" + also)) return;
+  try {
+    const r = await fetch("/api/action", { method: "POST", headers: { "Content-Type": "application/json", "X-Purrmox": "1" }, body: JSON.stringify({ id: id, action: act }) });
+    const d = await r.json();
+    toast(d.ok ? "Action sent" : "Failed: " + (d.error || r.status));
+    setTimeout(load, 3000);
+  } catch (err) { toast("Request failed"); }
+}
+function openMenu(button, gid) {
+  const g = DATA.guests.find(x => x.id === gid), m = document.getElementById("menu");
+  m.innerHTML = '<div class="note" style="margin:0">' + esc(g.name) + " (" + gid + ")</div>" + DATA.actions.filter(a => a === "start" ? !g.running : g.running)
+    .map(a => '<button class="btn" data-act="' + a + '" data-id="' + gid + '" data-name="' + esc(g.name) + '">' + ACTION_NAMES[a] + '</button>').join("");
+  m.classList.add("on");
+  const r = button.getBoundingClientRect();
+  m.style.top = (r.bottom + window.scrollY + 4) + "px";
+  m.style.left = Math.max(8, Math.min(r.right + window.scrollX - m.offsetWidth, document.documentElement.clientWidth - m.offsetWidth - 8)) + "px";
+}
+function renderEvents(list) {
+  document.getElementById("events").innerHTML = list.map(e => '<div class="event"><span class="dot ' + (e.level === "ok" ? "ok" : e.level === "bad" ? "" : e.level === "warn" ? "warn" : "info") + '"></span><div><b>' +
+    esc(e.title) + '</b><div class="msg">' + esc(e.text) + '</div></div><span class="when">' + new Date(e.t * 1000).toLocaleString() + '</span></div>').join("") || '<div class="empty">No alerts yet.</div>';
+}
+async function loadEvents() {
+  try { renderEvents((await (await fetch("/api/events")).json()).events || []); } catch (e) {}
+}
+let activeTab = "home";
+function showTab(name) {
+  activeTab = ["home", "server", "alerts"].includes(name) ? name : "home";
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.tab === activeTab));
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + activeTab));
+  document.getElementById("menu").classList.remove("on");
+  try { localStorage.setItem("tab", activeTab); } catch (e) {}
+  if (activeTab === "alerts") loadEvents();
 }
 
 function renderApps(d) {
@@ -318,7 +388,9 @@ function renderApps(d) {
   pill.querySelector("b").className = total && on === total ? "ok-t" : "bad-t";
   document.getElementById("groupList").innerHTML = groups.map(g => '<option value="' + esc(g.group) + '">').join("");
   document.getElementById("appwrap").style.display = groups.length ? "block" : "none";
-  document.getElementById("apps").innerHTML = groups.map(g => {
+  const favs = groups.flatMap(g => g.items.filter(i => i.fav));
+  const shown = (favs.length ? [{ group: "Favorites", items: favs }] : []).concat(groups.map(g => ({ group: g.group, items: g.items.filter(i => !i.fav) })));
+  document.getElementById("apps").innerHTML = shown.map(g => {
     const items = g.items.filter(i => !q || (i.name + " " + i.desc + " " + g.group).toLowerCase().includes(q));
     if (!items.length) return "";
     return '<div class="appgrp"><h2>' + esc(g.group) + '</h2><div class="apps">' + items.map(i => {
@@ -326,11 +398,13 @@ function renderApps(d) {
       const inner = '<span class="appico">' + (i.icon ? esc(i.icon) : esc(i.name.slice(0, 1).toUpperCase())) + '</span><span class="appmeta"><div class="appname">' + esc(i.name) +
         '</div><div class="appdesc">' + esc(i.desc || (down ? "offline" : i.ms != null ? i.ms + " ms" : "")) + bkBadge(d, i.guest) + '</div></span>' +
         (i.ok == null ? "" : '<span class="dot ' + (i.ok ? "ok" : "") + '"></span>') +
-        '<button class="del" data-id="' + esc(i.id) + '" title="Verwijderen">&times;</button>';
+        '<button class="ibtn star' + (i.fav ? " is" : "") + '" data-fav="' + esc(i.id) + '" data-on="' + (i.fav ? 1 : 0) + '" title="Favorite">' + (i.fav ? "&#9733;" : "&#9734;") + '</button>' +
+        (canControl(d, i.guest) ? '<button class="ibtn more" data-guest="' + i.guest + '" title="Start, restart, shut down">&#8943;</button>' : "") +
+        '<button class="del" data-id="' + esc(i.id) + '" title="Remove">&times;</button>';
       return i.link ? '<a class="app' + (down ? " down" : "") + '" target="_blank" rel="noopener" href="' + esc(i.link) + '">' + inner + '</a>'
                     : '<div class="app' + (down ? " down" : "") + '">' + inner + '</div>';
     }).join("") + '</div></div>';
-  }).join("") || '<div class="empty">Geen apps gevonden.</div>';
+  }).join("") || '<div class="empty">No apps found.</div>';
 }
 
 function renderWidgets(d) {
@@ -342,7 +416,7 @@ function renderWidgets(d) {
         (w.items && w.items.length ? '<div class="witems">' + w.items.map(it => '<div class="witem"><div class="wtt"><span>' + esc(it.title) + '</span><span>' + esc(it.sub) +
           (it.pct != null ? " " + it.pct + "%" : "") + '</span></div>' + (it.pct != null ? '<div class="bar"><span style="width:' + it.pct + '%"></span></div>' : "") + '</div>').join("") + '</div>' : "") +
         ((w.actions || []).length ? '<div class="wact">' + w.actions.map(a => '<button class="btn" data-w="' + esc(w.name) + '" data-a="' + esc(a.id) + '">' + esc(a.label) + '</button>').join("") + '</div>' : "")
-      : '<div class="empty" style="padding:4px 0">niet bereikbaar</div>';
+      : '<div class="empty" style="padding:4px 0">unreachable</div>';
     return '<div class="wcard"><div class="wt"><span class="dot ' + (w.ok ? "ok" : "") + '"></span>' + title + '</div>' + body + '</div>';
   }).join("");
 }
@@ -350,7 +424,7 @@ function renderWidgets(d) {
 function renderResources(d) {
   const rows = d.guests.filter(g => g.running && g.disk_total).map(g => ({ n: g.name, id: g.id, dp: Math.round(g.disk_used / g.disk_total * 100), mp: g.mem_total ? Math.round(g.mem_used / g.mem_total * 100) : 0 }));
   rows.sort((a, b) => b.dp - a.dp);
-  const nodeRows = d.nodes.filter(n => n.disk_total).map(n => ({ n: "Node " + n.name + " (opslag)", id: "", dp: Math.round(n.disk_used / n.disk_total * 100), mp: Math.round(n.mem_used / n.mem_total * 100) }));
+  const nodeRows = d.nodes.filter(n => n.disk_total).map(n => ({ n: "Node " + n.name + " (storage)", id: "", dp: Math.round(n.disk_used / n.disk_total * 100), mp: Math.round(n.mem_used / n.mem_total * 100) }));
   const all = nodeRows.concat(rows);
   document.getElementById("reswrap").style.display = all.length ? "block" : "none";
   document.getElementById("res").innerHTML = all.map(r => {
@@ -456,10 +530,9 @@ function backupCell(g, d) {
 function detailHtml(g, d) {
   const dp = pct(g.disk_used, g.disk_total);
   let acts = "";
-  if (d.actions && d.actions.length) {
-    const map = { start: "Start", shutdown: "Shut down", reboot: "Reboot" };
-    acts = '<div><h4>Actions</h4><div class="acts">' + d.actions.filter(a => a === "start" ? !g.running : g.running).map(a =>
-      '<button class="btn danger" data-act="' + a + '" data-id="' + g.id + '" data-name="' + esc(g.name) + '">' + map[a] + '</button>').join("") + '</div></div>';
+  if (d.actions && d.actions.length && !(d.protected || []).includes(g.id)) {
+        acts = '<div><h4>Actions</h4><div class="acts">' + d.actions.filter(a => a === "start" ? !g.running : g.running).map(a =>
+      '<button class="btn danger" data-act="' + a + '" data-id="' + g.id + '" data-name="' + esc(g.name) + '">' + ACTION_NAMES[a] + '</button>').join("") + '</div></div>';
   }
   const b = g.backup ? new Date(g.backup.last * 1000).toLocaleString() + " (" + gb(g.backup.size) + " GB)" : (d.backups_available ? "no backup found" : "unknown");
   return '<tr class="detail"><td colspan="11"><div class="dgrid">' +
@@ -522,9 +595,10 @@ async function load() {
     conn.className = "dot" + (DATA.error ? "" : DATA.loading ? " warn" : " ok");
     ct.textContent = DATA.error ? "Problem" : DATA.loading ? "Loading..." : "Connected";
     document.getElementById("logout").style.display = DATA.auth ? "inline-block" : "none";
-    document.getElementById("alertText").textContent = DATA.alerts_on ? "on (Discord)" : "off";
+    document.getElementById("alertText").textContent = DATA.alerts_on ? "on (" + (DATA.alerts_via || []).join(", ") + ")" : "off";
     document.getElementById("updated").textContent = DATA.updated;
     render();
+    if (activeTab === "alerts") loadEvents();
   } catch (e) {
     err.style.display = "block"; err.textContent = "Purrmox server unreachable";
     conn.className = "dot"; ct.textContent = "Offline";
@@ -535,7 +609,7 @@ async function load() {
 async function post(url, body) {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Purrmox": "1" }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || "mislukt");
+  if (!r.ok) throw new Error(j.error || "failed");
   return j;
 }
 document.getElementById("appq").addEventListener("input", e => { appQuery = e.target.value; if (DATA) renderApps(DATA); });
@@ -545,24 +619,31 @@ document.getElementById("appq").addEventListener("keydown", e => {
 document.getElementById("editBtn").addEventListener("click", () => {
   editing = !editing; document.body.classList.toggle("editing", editing);
   document.getElementById("addForm").classList.toggle("on", editing);
-  document.getElementById("editBtn").textContent = editing ? "Klaar" : "Bewerken";
+  document.getElementById("editBtn").textContent = editing ? "Done" : "Edit";
 });
 document.getElementById("addForm").addEventListener("submit", async e => {
   e.preventDefault();
   try {
     await post("/api/apps", { op: "add", group: aGroup.value, name: aName.value, link: aLink.value, icon: aIcon.value });
-    e.target.reset(); toast("App toegevoegd"); load();
+    e.target.reset(); toast("App added"); load();
   } catch (err) { toast(err.message); }
 });
-document.getElementById("restoreBtn").addEventListener("click", async () => { try { await post("/api/apps", { op: "restore" }); toast("Verborgen apps teruggezet"); load(); } catch (err) { toast(err.message); } });
+document.getElementById("restoreBtn").addEventListener("click", async () => { try { await post("/api/apps", { op: "restore" }); toast("Hidden apps restored"); load(); } catch (err) { toast(err.message); } });
 document.getElementById("apps").addEventListener("click", async e => {
+  const star = e.target.closest(".star"), more = e.target.closest(".more");
+  if (star || more) {
+    e.preventDefault(); e.stopPropagation();
+    if (more) { openMenu(more, parseInt(more.dataset.guest, 10)); return; }
+    try { await post("/api/apps", { op: star.dataset.on === "1" ? "unfav" : "fav", id: star.dataset.fav }); load(); } catch (err) { toast(err.message); }
+    return;
+  }
   const b = e.target.closest(".del"); if (!b) return;
   e.preventDefault(); e.stopPropagation();
   try { await post("/api/apps", { op: "remove", id: b.dataset.id }); load(); } catch (err) { toast(err.message); }
 });
 document.getElementById("widgets").addEventListener("click", async e => {
   const b = e.target.closest("button[data-a]"); if (!b) return;
-  try { await post("/api/widget-action", { widget: b.dataset.w, action: b.dataset.a }); toast("Gestart: " + b.textContent); } catch (err) { toast(err.message); }
+  try { await post("/api/widget-action", { widget: b.dataset.w, action: b.dataset.a }); toast("Started: " + b.textContent); } catch (err) { toast(err.message); }
 });
 
 document.getElementById("q").addEventListener("input", e => { query = e.target.value; if (DATA) renderGuests(DATA); });
@@ -574,17 +655,7 @@ document.querySelectorAll("th").forEach(th => th.onclick = () => {
 });
 document.getElementById("guests").addEventListener("click", async e => {
   const btn = e.target.closest("button[data-act]");
-  if (btn) {
-    if (!confirm("Run '" + btn.dataset.act + "' on " + btn.dataset.name + "?")) return;
-    try {
-      const r = await fetch("/api/action", { method: "POST", headers: { "Content-Type": "application/json", "X-Purrmox": "1" },
-        body: JSON.stringify({ id: parseInt(btn.dataset.id, 10), action: btn.dataset.act }) });
-      const d = await r.json();
-      toast(d.ok ? "Action sent" : "Failed: " + (d.error || r.status));
-      setTimeout(load, 3000);
-    } catch (err) { toast("Request failed"); }
-    return;
-  }
+  if (btn) { await runAction(btn.dataset.act, parseInt(btn.dataset.id, 10), btn.dataset.name); return; }
   const ipEl = e.target.closest(".ip");
   if (ipEl) {
     if (navigator.clipboard) navigator.clipboard.writeText(ipEl.dataset.ip);
@@ -598,6 +669,17 @@ document.getElementById("guests").addEventListener("click", async e => {
   if (expanded.has(id)) expanded.delete(id); else { expanded.add(id); await loadHist("guest", id); }
   renderGuests(DATA);
 });
+
+document.getElementById("menu").addEventListener("click", e => {
+  const b = e.target.closest("button[data-act]"); if (!b) return;
+  document.getElementById("menu").classList.remove("on");
+  runAction(b.dataset.act, parseInt(b.dataset.id, 10), b.dataset.name);
+});
+document.addEventListener("click", e => { if (!e.target.closest("#menu")) document.getElementById("menu").classList.remove("on"); });
+document.getElementById("tabs").addEventListener("click", e => { const t = e.target.closest(".tab"); if (t) { history.replaceState(null, "", "#" + t.dataset.tab); showTab(t.dataset.tab); } });
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+let savedTab = ""; try { savedTab = localStorage.getItem("tab") || ""; } catch (e) {}
+showTab(location.hash.slice(1) || savedTab);
 
 const root = document.documentElement;
 try { const t = localStorage.getItem("theme"); if (t) root.dataset.theme = t; } catch (e) {}

@@ -186,8 +186,15 @@ python -m unittest discover -s tests -v
 [MIT](LICENSE) © Hackercat
 
 ## v1.3
-- Zoekbalk en Bewerken-modus (apps toevoegen/verbergen in de UI, opgeslagen in `apps_store`).
-- Automatische import van NPM-proxyhosts (`npm_hosts_file`, bijv. via cron-export `scripts/purrmox-npm-sync.sh`).
-- Widgets: Transmission, Pi-hole, items met voortgangsbalk, actieknop (Jellyfin-scan).
-- Inlogpagina met sessiecookie (30 dagen); Basic auth blijft werken voor scripts.
-- PWA: manifest + iconen (toevoegen aan beginscherm), mobiele layout, schijf/RAM-overzicht per node/gast.
+- Search box and edit mode (add and hide apps in the UI, stored in `apps_store`).
+- Automatic import of reverse-proxy hosts (`npm_hosts_file`).
+- Widgets: Transmission, Pi-hole, items with progress bars, quick action (Jellyfin library scan).
+- Login page with a 30 day session cookie; Basic authentication still works for scripts.
+- Installable on a phone (manifest and icons), mobile layout, storage and memory overview.
+
+## v1.4
+- Tabs: Home, Server and Alerts.
+- Outage and recovery messages for app tiles, with a 30 day alert history.
+- Start, restart and shut down from an app tile (when power actions are enabled; protected guests are excluded).
+- Favorites at the top of the Home tab.
+- Interface is fully English.

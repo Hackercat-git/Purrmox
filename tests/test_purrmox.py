@@ -131,6 +131,68 @@ class NotifierTests(unittest.TestCase):
         self.assertFalse(Discord({"enabled": True, "channel_id": "1"}).enabled)
 
 
+class OutageTests(unittest.TestCase):
+    def apps(self, ok, guest=1):
+        return [{"id": "g|web", "name": "web", "ok": ok, "guest": guest}]
+
+    def test_baseline_down_and_recovery(self):
+        n = FakeNotifier()
+        a = Alerts(n, {})
+        a.evaluate_apps(self.apps(True))
+        a.evaluate_apps(self.apps(False))
+        self.assertEqual(n.msgs, [])
+        a.evaluate_apps(self.apps(False))
+        self.assertEqual(n.msgs, [("App down: web", "bad")])
+        a.evaluate_apps(self.apps(True))
+        self.assertEqual(n.msgs[-1], ("App recovered: web", "ok"))
+
+    def test_already_down_at_start_is_silent(self):
+        n = FakeNotifier()
+        a = Alerts(n, {})
+        for _ in range(4):
+            a.evaluate_apps(self.apps(False))
+        self.assertEqual(n.msgs, [])
+
+    def test_stopped_guest_keeps_app_quiet(self):
+        n = FakeNotifier()
+        a = Alerts(n, {})
+        a.evaluate_apps(self.apps(True), snap(True))
+        for _ in range(3):
+            a.evaluate_apps(self.apps(False), snap(False))
+        self.assertEqual(n.msgs, [])
+
+    def test_events_are_logged_newest_first(self):
+        from purrmox.history import History
+        h = History(path=":memory:")
+        a = Alerts(FakeNotifier(), {}, h)
+        a.send("one")
+        a.send("two", "text", "bad")
+        self.assertEqual([e["title"] for e in h.events()], ["two", "one"])
+
+
+class FavoriteTests(unittest.TestCase):
+    def test_favorites_persist_and_old_hidden_ids_migrate(self):
+        import json
+        import tempfile
+        from purrmox.apps import Apps
+        d = tempfile.mkdtemp()
+        store = os.path.join(d, "extra.json")
+        with open(store, "w", encoding="utf-8") as f:
+            json.dump({"added": [], "hidden": ["Automatisch (proxy)|old"]}, f)
+        cfg = {"apps_store": store, "apps": [{"group": "Media", "items": [{"name": "Jellyfin", "link": "https://j.lan"}]}]}
+        apps = Apps(cfg)
+        apps.build(force=True)
+        apps.set_favorite("Media|Jellyfin", True)
+        self.assertTrue(apps.get()[0]["items"][0]["fav"])
+        apps.add("Media", "Other", "https://o.lan")
+        self.assertTrue(Apps(cfg)._load()["favorites"])
+        self.assertEqual(apps._load()["hidden"], ["From proxy|old"])
+        apps.set_favorite("Media|Jellyfin", False)
+        self.assertFalse(apps.get()[0]["items"][0]["fav"])
+        with self.assertRaises(ValueError):
+            apps.set_favorite("nope", True)
+
+
 class AppTests(unittest.TestCase):
     """End-to-end checks of the Flask app with a stubbed Proxmox client."""
 
@@ -225,7 +287,7 @@ class WidgetTests(unittest.TestCase):
             stats, items = i.seerr("http://s", "k")
         self.assertEqual(stats[0]["value"], 2)
         self.assertEqual(items[0]["title"], "Obsession")
-        self.assertEqual(items[0]["sub"], "beschikbaar")
+        self.assertEqual(items[0]["sub"], "available")
         queue = {"totalRecords": 1, "records": [{"movie": {"title": "Film"}, "size": 100, "sizeleft": 25, "status": "downloading"}]}
         with mock.patch.object(i, "_get", side_effect=[queue, {"totalRecords": 3}]):
             stats, items = i.TYPES["radarr"]("http://s", "k")
@@ -302,7 +364,7 @@ class AppsManagerTests(unittest.TestCase):
         json.dump([{"domain": "a.lan", "forward_host": "1.1.1.1", "forward_port": 80, "scheme": "http"},
                    {"domain": "new.lan", "forward_host": "2.2.2.2", "forward_port": 8080, "scheme": "https"}], open(path, "w"))
         a = self.make(npm_hosts_file=path)
-        auto = [g for g in a.get() if g["group"].startswith("Automatisch")]
+        auto = [g for g in a.get() if g["group"].startswith("From proxy")]
         self.assertEqual([i["name"] for i in auto[0]["items"]], ["new"])
 
 

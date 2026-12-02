@@ -18,8 +18,8 @@ MAX_FAILS = 5
 WINDOW_SECONDS = 300
 SESSION_DAYS = 30
 
-LOGIN_HTML = """<!doctype html><html lang="nl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Purrmox - inloggen</title>
+LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Purrmox - sign in</title>
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f14;color:#e8eef5;
 font-family:system-ui,sans-serif}form{background:#151d27;border:1px solid #243042;border-radius:16px;padding:28px;
@@ -27,9 +27,9 @@ width:min(92vw,340px);display:grid;gap:12px}h1{margin:0 0 4px;font-size:20px}inp
 border-radius:10px;border:1px solid #243042;background:#111820;color:inherit}button{background:#4c9aff;border:0;
 font-weight:600;cursor:pointer}.e{color:#f85149;font-size:14px}</style></head><body>
 <form method="post" action="/login"><h1>Purrmox</h1>%(error)s
-<input name="username" placeholder="Gebruikersnaam" autocomplete="username" autofocus required>
-<input name="password" type="password" placeholder="Wachtwoord" autocomplete="current-password" required>
-<input type="hidden" name="next" value="%(next)s"><button>Inloggen</button></form></body></html>"""
+<input name="username" placeholder="Username" autocomplete="username" autofocus required>
+<input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+<input type="hidden" name="next" value="%(next)s"><button>Sign in</button></form></body></html>"""
 
 
 def enabled(cfg):
@@ -93,14 +93,14 @@ def setup(app, cfg):
         if request.method == "GET":
             return render_login(nxt=nxt)
         if throttled():
-            return render_login("Te veel pogingen, probeer het later opnieuw.", nxt, 429)
+            return render_login("Too many attempts, try again later.", nxt, 429)
         if valid(request.form.get("username"), request.form.get("password")):
             session.clear()
             session["u"] = user
             session.permanent = True
             return redirect(nxt)
         record_fail()
-        return render_login("Onjuiste gebruikersnaam of wachtwoord.", nxt, 401)
+        return render_login("Wrong username or password.", nxt, 401)
 
     @app.route("/logout")
     def logout():

@@ -54,10 +54,10 @@ def create_app(cfg, history_path="history.db"):
     discord = Discord(cfg.get("discord"))
     telegram = Telegram(cfg.get("telegram"))
     notifier = MultiNotifier(discord, telegram)
-    alerts = Alerts(notifier, cfg)
+    alerts = Alerts(notifier, cfg, history)
     hosts = HostPoller(cfg.get("hosts"), interval=cfg.get("poll_seconds", 30))
     monitor = Monitor(client, discovery, checker, certs, history, alerts, poll_seconds=cfg.get("poll_seconds", 30),
-                      hosts=hosts)
+                      hosts=hosts, apps=apps)
 
     bookmarks = [{"label": b.get("label") or b.get("url"), "url": safe_url(b.get("url"))}
                  for b in (cfg.get("links") or []) if isinstance(b, dict) and safe_url(b.get("url"))]
@@ -94,6 +94,8 @@ def create_app(cfg, history_path="history.db"):
         data["auth"] = auth.enabled(cfg)
         data["actions"] = allowed_actions if actions_on else []
         data["alerts_on"] = notifier.enabled
+        data["alerts_via"] = [type(n).__name__ for n in notifier.notifiers]
+        data["protected"] = sorted(protected)
         data["backup_hours"] = alerts.backup_hours
         data["now"] = int(time.time())
         data["version"] = __version__
@@ -124,6 +126,10 @@ def create_app(cfg, history_path="history.db"):
             hours = 24
         return jsonify({"points": history.series(kind, name, hours)})
 
+    @app.route("/api/events")
+    def api_events():
+        return jsonify({"events": history.events()})
+
     @app.route("/api/export.json")
     def export_json():
         return jsonify(build_status())
@@ -147,6 +153,8 @@ def create_app(cfg, history_path="history.db"):
                 apps.add(body.get("group"), body.get("name"), body.get("link"), body.get("icon", ""), body.get("desc", ""))
             elif op == "remove" and isinstance(body.get("id"), str):
                 apps.remove(body["id"])
+            elif op in ("fav", "unfav") and isinstance(body.get("id"), str):
+                apps.set_favorite(body["id"], op == "fav")
             elif op == "restore":
                 apps.restore_hidden()
             else:
@@ -214,7 +222,7 @@ def create_app(cfg, history_path="history.db"):
         except ProxmoxError as e:
             return jsonify({"error": str(e)}), 502
         action_log.append(now)
-        notifier.send(f"Action executed: {act_name}", f"{guest['name']} ({guest['type']} {gid}) via Purrmox.", "info")
+        alerts.send(f"Action executed: {act_name}", f"{guest['name']} ({guest['type']} {gid}) via Purrmox.", "info")
         return jsonify({"ok": True})
 
     def start_background():
