@@ -140,3 +140,6 @@ telegram:
 # host_helper: {enabled: false, host: "192.168.1.10", key: /var/lib/purrmox/helper_key, known_hosts: /var/lib/purrmox/known_hosts}
 # wake: [{name: "backup-server", mac: "aa:bb:cc:dd:ee:ff", broadcast: "192.168.1.255"}]
 # schedules_file: schedules.json
+
+# --- v1.9 ---
+# media: {unwatched_days: 90, subtitle_languages: [nl, en]}

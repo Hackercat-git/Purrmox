@@ -108,6 +108,12 @@
   .tab { cursor:pointer; padding:9px 18px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--muted); font-size:14px; font-weight:600; }
   pre.out { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; max-height:420px; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-word; }
   #schform select, #schform input { background:var(--card); color:inherit; border:1px solid var(--line); border-radius:8px; padding:6px; }
+  .tabs { overflow-x:auto; scrollbar-width:none; }
+  .posters { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:12px; }
+  .posters figure { margin:0; font-size:12px; }
+  .posters img { width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:10px; background:var(--card); display:block; margin-bottom:4px; }
+  .bar { display:inline-block; width:90px; height:6px; border-radius:3px; background:var(--line); vertical-align:middle; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--accent); }
   .tab.on { background:var(--accent); border-color:var(--accent); color:#fff; }
   .pane { display:none; } .pane.on { display:block; }
   .app .ibtn { display:none; border:0; background:transparent; color:var(--muted); font-size:17px; cursor:pointer; padding:2px 5px; line-height:1; }
@@ -132,7 +138,7 @@
   .rows .r:last-child { border-bottom:0; }
   .rows .bar { flex:1 1 140px; max-width:340px; }
   @media (max-width:640px) {
-    .tab { flex:1; padding:11px 6px; }
+    .tab { flex:1 0 auto; padding:11px 8px; }
     .right a[href^="/api/export"] { display:none; }
     body { padding:16px 12px 40px; }
     .apps { grid-template-columns:repeat(2,1fr); gap:8px; }
@@ -213,7 +219,7 @@
 </header>
 
 <div id="err" class="err"></div>
-<nav class="tabs" id="tabs"><button class="tab" data-tab="home">Home</button><button class="tab" data-tab="server">Server</button><button class="tab" data-tab="backups">Backups</button><button class="tab" data-tab="control">Control</button><button class="tab" data-tab="alerts">Alerts</button></nav>
+<nav class="tabs" id="tabs"><button class="tab" data-tab="home">Home</button><button class="tab" data-tab="server">Server</button><button class="tab" data-tab="media">Media</button><button class="tab" data-tab="backups">Backups</button><button class="tab" data-tab="control">Control</button><button class="tab" data-tab="alerts">Alerts</button></nav>
 <section class="pane" id="pane-home">
 <div class="toolbar2">
   <input class="search" id="appq" placeholder="Search apps... (Enter opens the first)" autocomplete="off">
@@ -272,6 +278,16 @@
   </table>
 </div>
 <footer>Click a row for details. Read-only unless actions are enabled.</footer>
+</section>
+<section class="pane" id="pane-media">
+<div id="mnotewrap" style="display:none"><div class="rows" id="mnote"></div></div>
+<div id="playwrap" style="display:none"><h2>Now watching</h2><div class="rows" id="play"></div></div>
+<div id="reqwrap" style="display:none"><h2>Requests waiting for approval</h2><div class="rows" id="req"></div></div>
+<div id="newwrap" style="display:none"><h2>Recently added</h2><div class="posters" id="new"></div></div>
+<div id="upwrap" style="display:none"><h2>Coming up (14 days)</h2><div class="rows" id="up"></div></div>
+<div id="unwwrap" style="display:none"><h2 id="unwtitle">Long unwatched</h2><div class="rows" id="unw"></div></div>
+<div id="dupwrap" style="display:none"><h2>Duplicate films</h2><div class="rows" id="dup"></div></div>
+<div id="subswrap" style="display:none"><h2 id="substitle">Missing subtitles</h2><div class="rows" id="subs"></div></div>
 </section>
 <section class="pane" id="pane-backups">
 <div id="advwrap" style="display:none"><h2>Advice</h2><div class="rows" id="adv"></div></div>
@@ -498,15 +514,43 @@ async function showJob(id) {
   showOutput("Update of " + id + ": " + j.state, j.log);
   JOB = j.state === "running" ? id : null;
 }
+let NEWKEY = "";
+function renderMedia(m) {
+  const day = t => t ? new Date(t * 1000).toLocaleDateString() : "never";
+  const row = (a, b) => '<div class="r"><span>' + a + '</span><span>' + b + '</span></div>';
+  const more = (list, n, make) => list.slice(0, n).map(make).concat(list.length > n ? ['<div class="r note">and ' + (list.length - n) + ' more</div>'] : []);
+  const notes = m.errors.map(e => '<div class="r"><b class="warn-t">' + esc(e) + '</b></div>');
+  if (!m.sources.length) notes.push('<div class="r note">Add a jellyfin, seerr or sonarr widget to fill this tab.</div>');
+  box("mnote", notes);
+  box("play", m.now ? (m.now.length ? m.now.map(p => row(esc(p.title) + ' <span class="note">' + esc(p.user + " on " + p.device) + (p.transcoding ? " · transcoding" : "") + (p.paused ? " · paused" : "") + '</span>', '<span class="bar"><i style="width:' + p.pct + '%"></i></span> ' + p.pct + '%')) : ['<div class="r note">Nothing is playing.</div>']) : []);
+  box("req", m.requests ? (m.requests.length ? m.requests.map(r => row(esc(r.title) + ' <span class="note">' + (r.kind === "tv" ? "series" : "film") + (r.by ? " · " + esc(r.by) : "") + ' · ' + day(r.when) + '</span>',
+    m.can_approve ? '<button class="btn" data-op="approve" data-id="' + esc(r.id) + '" data-title="' + esc(r.title) + '">Approve</button> <button class="btn" data-op="decline" data-id="' + esc(r.id) + '" data-title="' + esc(r.title) + '">Decline</button>' : "")) : ['<div class="r note">No requests waiting.</div>']) : []);
+  const key = JSON.stringify(m.recent || []);
+  document.getElementById("newwrap").style.display = (m.recent || []).length ? "" : "none";
+  if (key !== NEWKEY) { NEWKEY = key; document.getElementById("new").innerHTML = (m.recent || []).map(i => '<figure><img loading="lazy" alt="" src="/api/poster/' + encodeURIComponent(i.image) + '">' + esc(i.title) + '<div class="note">' + day(i.added) + '</div></figure>').join(""); }
+  box("up", (m.upcoming || []).map(e => row(esc(e.title) + ' <span class="note">' + esc(e.name) + '</span>', new Date(e.when * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) + (e.have ? ' · <b class="ok-t">downloaded</b>' : ""))));
+  const lib = m.library;
+  if (lib) {
+    const total = lib.unwatched.reduce((n, f) => n + f.size, 0);
+    document.getElementById("unwtitle").textContent = "Not watched in " + m.unwatched_days + " days (" + lib.unwatched.length + " of " + lib.films + " films, " + size(total) + ")";
+    document.getElementById("substitle").textContent = "Missing subtitles (" + lib.subtitles.length + " of " + lib.films + " films)";
+  }
+  box("unw", lib ? more(lib.unwatched, 15, f => row(esc(f.title), size(f.size) + ' <span class="note">added ' + day(f.added) + ' · played ' + day(f.last) + '</span>')) : []);
+  box("dup", lib ? (lib.duplicates.length ? lib.duplicates.map(d => row(esc(d.title), '<span class="note">' + d.versions.map(v => esc(v.path.split("/").pop()) + " (" + size(v.size) + ")").join("<br>") + '</span>')) : ['<div class="r note">No duplicates found.</div>']) : []);
+  box("subs", lib ? more(lib.subtitles, 20, f => row(esc(f.title), '<b class="warn-t">' + esc(f.missing.join(", ")) + '</b>')) : []);
+}
+async function loadMedia() {
+  try { renderMedia(await (await fetch("/api/media")).json()); } catch (e) {}
+}
 let activeTab = "home";
 function showTab(name) {
-  activeTab = ["home", "server", "backups", "control", "alerts"].includes(name) ? name : "home";
+  activeTab = ["home", "server", "media", "backups", "control", "alerts"].includes(name) ? name : "home";
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.tab === activeTab));
   document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + activeTab));
   document.getElementById("menu").classList.remove("on");
   try { localStorage.setItem("tab", activeTab); } catch (e) {}
   if (activeTab === "alerts") loadEvents();
-  if (activeTab === "backups") loadBackups();
+  if (activeTab === "backups") loadBackups(); if (activeTab === "media") loadMedia();
   if (activeTab === "control") loadControl();
 }
 
@@ -770,7 +814,7 @@ async function load() {
     document.getElementById("updated").textContent = DATA.updated;
     render();
     if (activeTab === "alerts") loadEvents();
-    if (activeTab === "backups") loadBackups();
+    if (activeTab === "backups") loadBackups(); if (activeTab === "media") loadMedia();
     if (activeTab === "control") loadControl();
   } catch (e) {
     err.style.display = "block"; err.textContent = "Purrmox server unreachable";
@@ -889,6 +933,12 @@ document.getElementById("pane-control").addEventListener("click", async e => {
 document.getElementById("schform").addEventListener("submit", async e => {
   e.preventDefault(); const f = e.target;
   try { await post("/api/schedule", { op: "add", guest: parseInt(f.guest.value, 10), day: parseInt(f.day.value, 10), time: f.elements.time.value }); toast("Planned"); document.activeElement.blur(); loadControl(); }
+  catch (err) { toast(err.message); }
+});
+document.getElementById("pane-media").addEventListener("click", async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (!confirm((b.dataset.op === "approve" ? "Approve " : "Decline ") + b.dataset.title + "?")) return;
+  try { await post("/api/media/request", { id: parseInt(b.dataset.id, 10), op: b.dataset.op, title: b.dataset.title }); toast("Done"); loadMedia(); }
   catch (err) { toast(err.message); }
 });
 document.getElementById("mutes").addEventListener("click", e => { const b = e.target.closest("button[data-unmute]"); if (b) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted"); });

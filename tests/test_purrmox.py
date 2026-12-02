@@ -352,6 +352,57 @@ class MonitoringTests(unittest.TestCase):
         self.assertFalse(s.trigger())
 
 
+class MediaTests(unittest.TestCase):
+    def film(self, i, tmdb, added="2025-01-01T00:00:00.0000000Z", subs=(), size=5):
+        return {"Id": i, "Name": "F" + tmdb, "ProductionYear": 2000, "DateCreated": added, "ProviderIds": {"Tmdb": tmdb},
+                "MediaSources": [{"Size": size, "Path": "/f/" + i, "MediaStreams": [{"Type": "Subtitle", "Language": s}
+                                                                                  for s in subs]}]}
+
+    def test_library_checks(self):
+        from purrmox import media
+        films = [self.film("a", "1", subs=["dut", "eng"]), self.film("b", "1", size=9), self.film("c", "2", subs=["nld"]),
+                 self.film("d", "3", added="2026-11-30T00:00:00Z")]
+        now = media._date("2026-12-02T00:00:00")
+        found = media.unwatched(films, {"a": now - 86400, "c": 0}, 90, now)
+        self.assertEqual([f["size"] for f in found], [9])
+        self.assertEqual(len(media.duplicates(films)[0]["versions"]), 2)
+        self.assertEqual([(m["title"], m["missing"]) for m in media.missing_subtitles(films[:3], ["nl", "en"])],
+                         [("F1 (2000)", ["nl", "en"]), ("F2 (2000)", ["en"])])
+
+    def test_failing_source_does_not_hide_others_and_poster_ids_are_checked(self):
+        import requests
+        from purrmox.media import Media
+
+        def get(url, headers, timeout):
+            if "sonarr" in url:
+                raise requests.ConnectionError()
+            return {"results": []}
+
+        sent = []
+        widgets = SimpleNamespace(widgets=[{"type": "seerr", "url": "http://seerr"}, {"type": "sonarr", "url": "http://sonarr"}],
+                                  _key=lambda w: "k")
+        m = Media(widgets, get=get, request=lambda *a: sent.append(a))
+        out = m.overview()
+        self.assertEqual((out["requests"], out["upcoming"], out["now"]), ([], None, None))
+        self.assertEqual(out["errors"], ["sonarr: could not load upcoming"])
+        self.assertIsNone(m.poster("../../System"))
+        m.decide("7", "approve")
+        self.assertEqual(sent[0][:2], ("POST", "http://seerr/api/v1/request/7/approve"))
+        for bad in (("x", "approve"), (7, "delete")):
+            with self.assertRaises(ValueError):
+                m.decide(*bad)
+
+    def test_approve_needs_login(self):
+        from purrmox.app import create_app
+        d = tempfile.mkdtemp()
+        app = create_app({"proxmox": {"host": "h", "token_id": "a@pve!b", "token_secret": "x"},
+                          "apps_store": os.path.join(d, "a.json"), "alert_settings_file": os.path.join(d, "s.json"),
+                          "schedules_file": os.path.join(d, "r.json")}, history_path=":memory:")
+        c = app.test_client()
+        self.assertEqual(c.get("/api/media").get_json()["sources"], [])
+        self.assertEqual(c.post("/api/media/request", json={}, headers={"X-Purrmox": "1"}).status_code, 403)
+
+
 class ControlTests(unittest.TestCase):
     def helper(self, answers=(), cfg=None):
         import importlib.util
