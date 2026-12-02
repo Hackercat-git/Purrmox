@@ -61,7 +61,7 @@ class NetRates:
 
 def load_facts(path, now=None, max_age=1800):
     """Facts written by ``install/pve-host-facts.sh``: temperatures (only when fresh) and pending updates."""
-    empty = {"temps": {}, "updates": {}, "updates_ts": None}
+    empty = {"temps": {}, "updates": {}, "updates_ts": None, "copies": [], "copies_ts": None}
     if not path:
         return empty
     try:
@@ -70,8 +70,11 @@ def load_facts(path, now=None, max_age=1800):
         temps = {str(k): float(v) for k, v in (d.get("temps") or {}).items()}
         fresh = (now or time.time()) - float(d.get("ts", 0)) <= max_age
         updates = {str(k): int(v) for k, v in (d.get("updates") or {}).items()}
-        return {"temps": temps if fresh else {}, "updates": updates, "updates_ts": d.get("updates_ts")}
-    except (OSError, ValueError, TypeError, AttributeError):
+        copies = [{"name": str(c["name"]), "files": int(c["files"]), "copied": int(c["copied"]), "bytes": int(c["bytes"])}
+                  for c in d.get("copies") or []]
+        return {"temps": temps if fresh else {}, "updates": updates, "updates_ts": d.get("updates_ts"),
+                "copies": copies, "copies_ts": d.get("copies_ts")}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return empty
 
 

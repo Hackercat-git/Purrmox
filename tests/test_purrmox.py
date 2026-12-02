@@ -347,6 +347,50 @@ class MonitoringTests(unittest.TestCase):
         self.assertFalse(s.trigger())
 
 
+class BackupTests(unittest.TestCase):
+    def test_inventory_counts_shared_storage_once_and_reports_errors(self):
+        from purrmox import backups
+        from purrmox.proxmox import ProxmoxError
+
+        class C:
+            def _get(self, path):
+                if "/nodes/b/storage/bad" in path:
+                    raise ProxmoxError("no")
+                return [{"vmid": 1, "volid": "x", "ctime": 5, "size": 10}]
+
+        res = [{"type": "storage", "node": n, "storage": "nfs", "content": "backup", "shared": 1} for n in "ab"]
+        res.append({"type": "storage", "node": "b", "storage": "bad", "content": "backup"})
+        inv = backups.inventory(C(), res)
+        self.assertEqual((len(inv["items"]), inv["errors"]), (1, [{"node": "b", "storage": "bad"}]))
+
+    def test_overview_advice(self):
+        from purrmox import backups
+        item = lambda g, t, s: {"guest": g, "time": t, "size": s, "node": "pve", "storage": "local"}
+        inv = {"items": [item(1, 1, 2e9), item(1, 2, 2e9), item(1, 3, 2e9), item(9, 1, 3e9)], "errors": []}
+        guests = [{"id": 1, "name": "web", "running": True}, {"id": 2, "name": "db", "running": True}]
+        o = backups.overview(inv, guests, [{"name": "pve2-backup", "shared": True, "used": 5e9}])
+        text = " | ".join(o["advice"])
+        self.assertIn("db (2)", text)
+        self.assertIn("removed guests: 1 (3.0 GB), guest 9", text)
+        self.assertIn("would free 2.0 GB", text)
+        self.assertIn("lacks rights", text)
+        self.assertEqual((o["rows"][0]["count"], o["rows"][0]["latest"], o["largest"][0]["name"]), (3, 3, "removed"))
+
+    def test_restore_reminder_and_copies(self):
+        n = FakeNotifier()
+        a = Alerts(n, {})
+        a.evaluate_restore(now=1000)
+        self.assertEqual(n.msgs, [])
+        a.evaluate_restore(now=1000 + 31 * 86400)
+        self.assertEqual(n.msgs, [("Time to test a restore", "info")])
+        a.settings.restore_tested(now=1000 + 31 * 86400)
+        self.assertEqual(a.settings.restore_age(now=1000 + 33 * 86400), 2)
+        for _ in range(2):
+            a.evaluate_copies([{"name": "music", "files": 5, "copied": 3, "bytes": 1}])
+        self.assertEqual(n.msgs[-1], ("Copy of music is behind", "warn"))
+        self.assertEqual(len(n.msgs), 2)
+
+
 class FavoriteTests(unittest.TestCase):
     def test_favorites_persist_and_old_hidden_ids_migrate(self):
         import json

@@ -5,7 +5,8 @@ import re
 import threading
 import time
 
-DEFAULTS = {"quiet_start": "", "quiet_end": "", "summary_time": "", "bundle": True, "mutes": {}, "summary_sent": ""}
+DEFAULTS = {"quiet_start": "", "quiet_end": "", "summary_time": "", "bundle": True, "mutes": {}, "summary_sent": "",
+            "restore_tested": 0, "restore_since": 0}
 CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 KEY = re.compile(r"^(app|guest|svc):.{1,100}$")
 
@@ -95,5 +96,21 @@ class AlertSettings:
             self._save()
         return True
 
+    def restore_tested(self, now=None):
+        """Remember that a backup was restored successfully today."""
+        with self._lock:
+            self.data["restore_tested"] = int(now or time.time())
+            self._save()
+
+    def restore_age(self, now=None):
+        """Days since the last restore test, counted from first use when none was ever recorded."""
+        now = int(now or time.time())
+        with self._lock:
+            if not self.data["restore_since"]:
+                self.data["restore_since"] = now
+                self._save()
+            return int((now - (self.data["restore_tested"] or self.data["restore_since"])) // 86400)
+
     def public(self):
-        return {k: self.data[k] for k in ("quiet_start", "quiet_end", "summary_time", "bundle")} | {"mutes": self.mutes()}
+        keys = ("quiet_start", "quiet_end", "summary_time", "bundle", "restore_tested")
+        return {k: self.data[k] for k in keys} | {"mutes": self.mutes()}

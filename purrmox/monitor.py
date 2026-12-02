@@ -3,6 +3,7 @@ import copy
 import threading
 import time
 
+from purrmox import backups as backup_info
 from purrmox.monitoring import NetRates, load_facts, physical_disks, storages
 from purrmox.proxmox import ProxmoxError, failed_backups, list_backups, summarize
 
@@ -25,6 +26,8 @@ class Monitor:
         self.facts = load_facts(None)
         self.net = NetRates()
         self.storages = []
+        self.inventory = {"items": [], "errors": []}
+        self.runs = []
         self.disks = None
         self._disk_ts = 0
         self._lock = threading.Lock()
@@ -62,6 +65,8 @@ class Monitor:
             self.forecasts = {n["name"]: self.history.disk_forecast(n["name"]) for n in summary["nodes"]}
             if time.time() - self._backup_ts > 600:
                 self.backups = list_backups(self.client, resources)
+                self.inventory = backup_info.inventory(self.client, resources)
+                self.runs = backup_info.runs(self.client, [n["name"] for n in summary["nodes"] if n["online"]])
                 self._backup_ts = time.time()
                 failures = failed_backups(self.client, [n["name"] for n in summary["nodes"] if n["online"]])
         with self._lock:
@@ -75,6 +80,8 @@ class Monitor:
         self.alerts.evaluate_tasks(failures)
         self.alerts.evaluate_forecast(self.forecasts)
         self.alerts.evaluate_hardware(self.disks, self.facts["temps"])
+        self.alerts.evaluate_copies(self.facts["copies"])
+        self.alerts.evaluate_restore()
         if self.hosts:
             hosts = self.hosts.get()
             self.history.record_hosts(hosts)
