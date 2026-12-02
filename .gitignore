@@ -23,3 +23,4 @@ venv/
 .session_key
 apps_extra.json
 alert_settings.json
+schedules.json

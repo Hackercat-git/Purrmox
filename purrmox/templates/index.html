@@ -106,6 +106,8 @@
   .res.hot .rt b { color:var(--warn); } .res.crit .rt b { color:var(--bad); }
   .tabs { position:sticky; top:0; z-index:5; display:flex; gap:6px; padding:8px 0; margin:-8px 0 14px; background:var(--bg); }
   .tab { cursor:pointer; padding:9px 18px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--muted); font-size:14px; font-weight:600; }
+  pre.out { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; max-height:420px; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-word; }
+  #schform select, #schform input { background:var(--card); color:inherit; border:1px solid var(--line); border-radius:8px; padding:6px; }
   .tab.on { background:var(--accent); border-color:var(--accent); color:#fff; }
   .pane { display:none; } .pane.on { display:block; }
   .app .ibtn { display:none; border:0; background:transparent; color:var(--muted); font-size:17px; cursor:pointer; padding:2px 5px; line-height:1; }
@@ -211,7 +213,7 @@
 </header>
 
 <div id="err" class="err"></div>
-<nav class="tabs" id="tabs"><button class="tab" data-tab="home">Home</button><button class="tab" data-tab="server">Server</button><button class="tab" data-tab="backups">Backups</button><button class="tab" data-tab="alerts">Alerts</button></nav>
+<nav class="tabs" id="tabs"><button class="tab" data-tab="home">Home</button><button class="tab" data-tab="server">Server</button><button class="tab" data-tab="backups">Backups</button><button class="tab" data-tab="control">Control</button><button class="tab" data-tab="alerts">Alerts</button></nav>
 <section class="pane" id="pane-home">
 <div class="toolbar2">
   <input class="search" id="appq" placeholder="Search apps... (Enter opens the first)" autocomplete="off">
@@ -278,6 +280,16 @@
 <div id="bigwrap" style="display:none"><h2>Largest archives</h2><div class="rows" id="big"></div></div>
 <div id="copywrap" style="display:none"><h2>File copies</h2><div class="rows" id="copy"></div></div>
 <div id="testwrap" style="display:none"><h2>Restore test</h2><div class="rows" id="test"></div></div>
+</section>
+<section class="pane" id="pane-control">
+<div id="cnotewrap" style="display:none"><div class="rows" id="cnote"></div></div>
+<div id="cgwrap" style="display:none"><h2>Containers</h2><div class="rows" id="cg"></div></div>
+<div id="svwrap" style="display:none"><h2 id="svtitle">Services</h2><div class="rows" id="sv"></div></div>
+<div id="outwrap" style="display:none"><h2 id="outtitle">Output</h2><pre class="out" id="out"></pre></div>
+<div id="wkwrap" style="display:none"><h2>Wake on LAN</h2><div class="rows" id="wk"></div></div>
+<div id="schwrap" style="display:none"><h2>Planned reboots</h2><div class="rows" id="sch"></div>
+<form class="rows" id="schform"><div class="r"><span><select name="guest"></select> <select name="day"><option value="-1">Every day</option><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select> <input type="time" name="time" value="04:30" required></span><button class="btn">Add</button></div></form></div>
+<div id="logwrap" style="display:none"><h2>Action log</h2><div class="rows" id="log"></div></div>
 </section>
 <section class="pane" id="pane-alerts">
 <h2>Settings</h2>
@@ -451,15 +463,51 @@ function renderBackups(b) {
 async function loadBackups() {
   try { renderBackups(await (await fetch("/api/backups")).json()); } catch (e) {}
 }
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+let CONTROL = null, JOB = null;
+function renderControl(c) {
+  CONTROL = c;
+  const name = id => (c.guests.find(g => g.id === id) || { name: "guest " + id }).name;
+  const notes = [];
+  if (!c.actions) notes.push('<div class="r note">Actions are disabled in the configuration.</div>');
+  else if (!c.helper) notes.push('<div class="r note">Logs, service restarts and updates need the host helper (see README).</div>');
+  box("cnote", notes);
+  box("cg", c.helper ? c.guests.filter(g => g.type !== "VM" && g.running).map(g => '<div class="r"><span>' + esc(g.name) + ' <span class="note">' + g.id + (g.protected ? " protected" : "") + '</span></span><span>' +
+    (g.updates ? '<b class="warn-t">' + g.updates + ' updates</b> ' : "") + '<button class="btn" data-op="units" data-id="' + g.id + '">Services</button>' +
+    (g.protected ? "" : ' <button class="btn" data-op="update" data-id="' + g.id + '">Update</button>') + ' <button class="btn" data-op="job" data-id="' + g.id + '">Last update</button></span></div>') : []);
+  box("wk", c.wake.map(n => '<div class="r"><span>' + esc(n) + '</span><button class="btn" data-wake="' + esc(n) + '">Wake</button></div>'));
+  const form = document.getElementById("schform"), free = c.guests.filter(g => !g.protected);
+  document.getElementById("schwrap").style.display = c.reboot ? "" : "none";
+  if (!form.contains(document.activeElement)) { const keep = form.guest.value; form.guest.innerHTML = free.map(g => '<option value="' + g.id + '">' + esc(g.name) + '</option>').join(""); if (keep) form.guest.value = keep; }
+  document.getElementById("sch").innerHTML = c.schedules.map(s => '<div class="r"><span>' + esc(name(s.guest)) + ' <span class="note">' + (s.day < 0 ? "every day" : DAYS[s.day]) + ' at ' + esc(s.time) + '</span></span><button class="btn" data-unschedule="' + s.id + '">Remove</button></div>').join("");
+  box("log", c.log.map(a => '<div class="r"><span>' + esc(a.action) + ' <span class="note">' + esc(a.target) + '</span></span><span class="note">' + new Date(a.ts * 1000).toLocaleString() + ' · ' + esc(a.source) + ' · <b class="' + (a.ok ? "ok-t" : "bad-t") + '">' + (a.ok ? "ok" : "failed") + '</b>' + (a.detail ? " · " + esc(a.detail) : "") + '</span></div>'));
+}
+async function loadControl() {
+  try { renderControl(await (await fetch("/api/control")).json()); if (JOB) await showJob(JOB); } catch (e) {}
+}
+function showOutput(title, text) {
+  document.getElementById("outwrap").style.display = ""; document.getElementById("outtitle").textContent = title;
+  const out = document.getElementById("out"); out.textContent = text || "(empty)"; out.scrollTop = out.scrollHeight;
+}
+async function helperCall(body) {
+  const r = await fetch("/api/helper", { method: "POST", headers: { "Content-Type": "application/json", "X-Purrmox": "1" }, body: JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
+}
+async function showJob(id) {
+  const j = await helperCall({ op: "job", id: id });
+  showOutput("Update of " + id + ": " + j.state, j.log);
+  JOB = j.state === "running" ? id : null;
+}
 let activeTab = "home";
 function showTab(name) {
-  activeTab = ["home", "server", "backups", "alerts"].includes(name) ? name : "home";
+  activeTab = ["home", "server", "backups", "control", "alerts"].includes(name) ? name : "home";
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.tab === activeTab));
   document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + activeTab));
   document.getElementById("menu").classList.remove("on");
   try { localStorage.setItem("tab", activeTab); } catch (e) {}
   if (activeTab === "alerts") loadEvents();
   if (activeTab === "backups") loadBackups();
+  if (activeTab === "control") loadControl();
 }
 
 function renderApps(d) {
@@ -723,6 +771,7 @@ async function load() {
     render();
     if (activeTab === "alerts") loadEvents();
     if (activeTab === "backups") loadBackups();
+    if (activeTab === "control") loadControl();
   } catch (e) {
     err.style.display = "block"; err.textContent = "Purrmox server unreachable";
     conn.className = "dot"; ct.textContent = "Offline";
@@ -813,6 +862,34 @@ document.getElementById("pane-backups").addEventListener("click", async e => {
     else if (b.dataset.backup && confirm("Start a backup of " + b.dataset.name + " now?")) { await post("/api/backup", { id: parseInt(b.dataset.backup, 10) }); toast("Backup started"); }
     loadBackups();
   } catch (err) { toast(err.message); }
+});
+document.getElementById("pane-control").addEventListener("click", async e => {
+  const b = e.target.closest("button"); if (!b || b.closest("form")) return;
+  const id = parseInt(b.dataset.id, 10), op = b.dataset.op;
+  const guest = (CONTROL && CONTROL.guests.find(g => g.id === id)) || {};
+  try {
+    if (b.dataset.wake) { await post("/api/wake", { name: b.dataset.wake }); toast("Wake packet sent"); loadControl(); }
+    else if (b.dataset.unschedule) { await post("/api/schedule", { op: "remove", id: parseInt(b.dataset.unschedule, 10) }); loadControl(); }
+    else if (op === "units") {
+      const j = await helperCall({ op: op, id: id });
+      document.getElementById("svtitle").textContent = "Services in " + guest.name;
+      box("sv", j.units.map(u => '<div class="r"><span>' + esc(u.name) + ' <span class="note">' + esc(u.state) + '</span></span><span><button class="btn" data-op="logs" data-id="' + id + '" data-unit="' + esc(u.name) + '">Logs</button>' +
+        (guest.protected ? "" : ' <button class="btn" data-op="restart" data-id="' + id + '" data-unit="' + esc(u.name) + '">Restart</button>') + '</span></div>'));
+      document.getElementById("svwrap").scrollIntoView({ behavior: "smooth" });
+    } else if (op === "logs") {
+      showOutput("Logs of " + b.dataset.unit + " in " + guest.name, (await helperCall({ op: op, id: id, unit: b.dataset.unit })).text);
+      document.getElementById("outwrap").scrollIntoView({ behavior: "smooth" });
+    } else if (op === "restart" && confirm("Restart " + b.dataset.unit + " in " + guest.name + "?")) {
+      await helperCall({ op: op, id: id, unit: b.dataset.unit }); toast("Restarted"); loadControl();
+    } else if (op === "update" && confirm("Update " + guest.name + "? A snapshot or backup is made first; the container may pause briefly. Docker images are not updated.")) {
+      await helperCall({ op: op, id: id }); toast("Update started"); await showJob(id); loadControl();
+    } else if (op === "job") { await showJob(id); document.getElementById("outwrap").scrollIntoView({ behavior: "smooth" }); }
+  } catch (err) { toast(err.message); }
+});
+document.getElementById("schform").addEventListener("submit", async e => {
+  e.preventDefault(); const f = e.target;
+  try { await post("/api/schedule", { op: "add", guest: parseInt(f.guest.value, 10), day: parseInt(f.day.value, 10), time: f.elements.time.value }); toast("Planned"); document.activeElement.blur(); loadControl(); }
+  catch (err) { toast(err.message); }
 });
 document.getElementById("mutes").addEventListener("click", e => { const b = e.target.closest("button[data-unmute]"); if (b) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted"); });
 document.getElementById("setForm").addEventListener("input", () => settingsDirty = true);

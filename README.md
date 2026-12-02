@@ -221,3 +221,9 @@ python -m unittest discover -s tests -v
   `Datastore.AllocateSpace` for the action token). It never prunes older archives.
 - Monthly reminder to test a restore.
 - File copies listed in `/etc/purrmox-copies.conf` on the host are checked and reported when they fall behind.
+
+## v1.8
+- Control tab: services and logs per container, restart a service, update a container (snapshot, or a backup when
+  the storage cannot snapshot), Wake-on-LAN, planned reboots and an action log.
+- Logs, restarts and updates need `install/purrmox-host-helper.py` on the Proxmox host, used through an SSH key whose
+  forced command only accepts the fixed requests documented in that file. Protected guests cannot be changed.
