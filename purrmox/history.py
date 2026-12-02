@@ -18,13 +18,76 @@ class History:
         self.last_host_record = 0
         self.last_prune = 0
         self.last_disk = 0
+        self.last_ms = 0
         with self.lock:
             self.conn.execute("CREATE TABLE IF NOT EXISTS samples "
                               "(ts INTEGER, kind TEXT, name TEXT, cpu REAL, mem REAL)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx ON samples(kind, name, ts)")
             self.conn.execute("CREATE TABLE IF NOT EXISTS disk (ts INTEGER, name TEXT, pct REAL)")
+            self.conn.execute("CREATE TABLE IF NOT EXISTS uptime (day TEXT, id TEXT, up INTEGER, total INTEGER, "
+                              "PRIMARY KEY (day, id))")
+            self.conn.execute("CREATE TABLE IF NOT EXISTS appms (ts INTEGER, id TEXT, ms INTEGER)")
+            self.conn.execute("CREATE TABLE IF NOT EXISTS speed (ts INTEGER, down REAL, up REAL, ping REAL)")
             self.conn.execute("CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, title TEXT, text TEXT)")
             self.conn.commit()
+
+    def record_apps(self, apps, now=None):
+        """Count every check per day for the uptime figures and keep a response time sample every five minutes."""
+        now = int(now or time.time())
+        if not apps:
+            return
+        day = time.strftime("%Y-%m-%d", time.localtime(now))
+        with self.lock:
+            for a in apps:
+                self.conn.execute("INSERT OR IGNORE INTO uptime VALUES (?,?,0,0)", (day, a["id"]))
+                self.conn.execute("UPDATE uptime SET up=up+?, total=total+1 WHERE day=? AND id=?",
+                                  (1 if a["ok"] else 0, day, a["id"]))
+            if now - self.last_ms >= 295:
+                self.conn.executemany("INSERT INTO appms VALUES (?,?,?)",
+                                      [(now, a["id"], a["ms"]) for a in apps if a["ok"] and a.get("ms") is not None])
+                self.conn.execute("DELETE FROM appms WHERE ts < ?", (now - 7 * 86400,))
+                self.conn.execute("DELETE FROM uptime WHERE day < ?",
+                                  (time.strftime("%Y-%m-%d", time.localtime(now - 60 * 86400)),))
+                self.last_ms = now
+            self.conn.commit()
+
+    def uptime(self, now=None, days=30):
+        """Per app: uptime over 7 and 30 days and one percentage (or None) per day, oldest first."""
+        now = int(now or time.time())
+        names = [time.strftime("%Y-%m-%d", time.localtime(now - i * 86400)) for i in range(days - 1, -1, -1)]
+        with self.lock:
+            rows = self.conn.execute("SELECT day, id, up, total FROM uptime WHERE day>=?", (names[0],)).fetchall()
+        per = {}
+        for day, iid, up, total in rows:
+            per.setdefault(iid, {})[day] = (up, total)
+        out = {}
+        for iid, found in per.items():
+            def share(selected):
+                up = sum(found[d][0] for d in selected if d in found)
+                total = sum(found[d][1] for d in selected if d in found)
+                return round(100 * up / total, 2) if total else None
+            out[iid] = {"d7": share(names[-7:]), "d30": share(names), "days": [share([d]) for d in names]}
+        return out
+
+    def app_ms(self, iid, hours=24):
+        with self.lock:
+            rows = self.conn.execute("SELECT ts, ms FROM appms WHERE id=? AND ts>=? ORDER BY ts",
+                                     (iid, int(time.time()) - hours * 3600)).fetchall()
+        return [{"t": t, "ms": ms} for t, ms in rows]
+
+    def add_speed(self, down, up, ping, keep_days=90):
+        now = int(time.time())
+        with self.lock:
+            self.conn.execute("INSERT INTO speed VALUES (?,?,?,?)", (now, down, up, ping))
+            self.conn.execute("DELETE FROM speed WHERE ts < ?", (now - keep_days * 86400,))
+            self.conn.commit()
+
+    def speeds(self, limit=60):
+        """The newest results, oldest first."""
+        with self.lock:
+            rows = self.conn.execute("SELECT ts, down, up, ping FROM speed ORDER BY ts DESC, rowid DESC LIMIT ?",
+                                     (limit,)).fetchall()
+        return [{"t": r[0], "down": r[1], "up": r[2], "ping": r[3]} for r in reversed(rows)]
 
     def record_disk(self, summary, now=None, keep_days=60):
         """Store node storage use once an hour, kept longer than the other samples for the forecast."""

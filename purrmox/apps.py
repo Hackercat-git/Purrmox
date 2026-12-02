@@ -145,7 +145,7 @@ class Apps:
 
     def status(self):
         """Checked apps with a known state, used for outage alerts."""
-        return [{"id": i["id"], "name": i["name"], "ok": i["ok"], "guest": i["guest"]}
+        return [{"id": i["id"], "name": i["name"], "ok": i["ok"], "guest": i["guest"], "ms": i["ms"]}
                 for g in self.get() for i in g["items"] if i["ok"] is not None]
 
     def set_favorite(self, item_id, on):
