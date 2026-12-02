@@ -14,6 +14,9 @@ from werkzeug.security import check_password_hash
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 OPEN_PATHS = {"/healthz", "/login", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png",
               "/apple-touch-icon.png"}
+# what the optional family (guest) account may reach, nothing else
+GUEST_PATHS = {"/family", "/api/family", "/logout", "/api/icon"}
+GUEST_PREFIXES = ("/api/poster/",)
 MAX_FAILS = 5
 WINDOW_SECONDS = 300
 SESSION_DAYS = 30
@@ -70,6 +73,10 @@ def setup(app, cfg):
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_NAME="purrmox_session",
                       PERMANENT_SESSION_LIFETIME=SESSION_DAYS * 86400)
     fails = {}
+    g = cfg["auth"].get("guest") or {}
+    guest, guest_hash = g.get("username"), g.get("password_hash")
+    if not (guest and guest_hash) or guest == user:
+        guest = None
 
     def throttled():
         ip = request.remote_addr or "?"
@@ -81,7 +88,19 @@ def setup(app, cfg):
         fails.setdefault(request.remote_addr or "?", []).append(time.time())
 
     def valid(u, p):
-        return bool(u is not None and p is not None and hmac.compare_digest(u, user) and check_password_hash(pw_hash, p))
+        return bool(u is not None and p is not None and hmac.compare_digest(u.encode(), user.encode())
+                    and check_password_hash(pw_hash, p))
+
+    def valid_guest(u, p):
+        return bool(guest and u is not None and p is not None and hmac.compare_digest(u.encode(), guest.encode())
+                    and check_password_hash(guest_hash, p))
+
+    def guest_gate():
+        if request.path in GUEST_PATHS or request.path.startswith(GUEST_PREFIXES):
+            return None
+        if request.path == "/":
+            return redirect("/family")
+        return Response("Not available for this account", 403)
 
     def render_login(error="", nxt="/", status=200):
         msg = f'<div class="e">{error}</div>' if error else ""
@@ -99,6 +118,11 @@ def setup(app, cfg):
             session["u"] = user
             session.permanent = True
             return redirect(nxt)
+        if valid_guest(request.form.get("username"), request.form.get("password")):
+            session.clear()
+            session["g"] = guest
+            session.permanent = True
+            return redirect("/family")
         record_fail()
         return render_login("Wrong username or password.", nxt, 401)
 
@@ -115,9 +139,13 @@ def setup(app, cfg):
             return Response("Too many failed attempts. Try again later.", 429)
         if session.get("u") == user:
             return None
+        if guest and session.get("g") == guest:
+            return guest_gate()
         a = request.authorization
         if a and valid(a.username, a.password):
             return None
+        if a and valid_guest(a.username, a.password):
+            return guest_gate()
         if a:
             record_fail()
         wants_html = "text/html" in request.headers.get("Accept", "") and request.method == "GET" and not a

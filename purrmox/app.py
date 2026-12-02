@@ -9,6 +9,7 @@ from flask import Flask, Response, jsonify, render_template, request
 
 from purrmox import __version__, auth
 from purrmox import assets
+from purrmox import qr
 from purrmox import wol
 from purrmox import backups as backup_info
 from purrmox.alerts import Alerts
@@ -21,6 +22,7 @@ from purrmox.exporter import to_markdown
 from purrmox.history import History
 from purrmox.hosthelper import HelperError, HostHelper
 from purrmox.hosts import HostPoller
+from purrmox.icons import Icons
 from purrmox.integrations import Widgets
 from purrmox.links import safe_url
 from purrmox.media import Media
@@ -28,6 +30,7 @@ from purrmox.monitor import Monitor
 from purrmox.monitoring import SpeedTest
 from purrmox.notifier import Discord, Telegram, MultiNotifier
 from purrmox.proxmox import ProxmoxClient, ProxmoxError
+from purrmox.push import SERVICE_WORKER, Push
 from purrmox.schedules import Schedules
 from purrmox.services import ServiceChecker
 
@@ -60,7 +63,8 @@ def create_app(cfg, history_path="history.db"):
     history = History(path=history_path, retention_days=(cfg.get("history") or {}).get("retention_days", 7))
     discord = Discord(cfg.get("discord"))
     telegram = Telegram(cfg.get("telegram"))
-    notifier = MultiNotifier(discord, telegram)
+    push = Push(cfg.get("push"))
+    notifier = MultiNotifier(discord, telegram, push)
     settings = AlertSettings(cfg.get("alert_settings_file", "alert_settings.json"), cfg.get("alerts"))
     alerts = Alerts(notifier, cfg, history, settings)
     hosts = HostPoller(cfg.get("hosts"), interval=cfg.get("poll_seconds", 30))
@@ -117,6 +121,9 @@ def create_app(cfg, history_path="history.db"):
         data["backup_hours"] = alerts.backup_hours
         data["now"] = int(time.time())
         data["version"] = __version__
+        data["widget_prefs"] = apps.widget_prefs()
+        data["app_icons"] = bool(cfg.get("app_icons", True))
+        data["push"] = push.public_key if push.enabled else None
         data["updated"] = time.strftime("%H:%M:%S", time.localtime(snap["updated"])) if snap["updated"] else "-"
         return data
 
@@ -186,6 +193,10 @@ def create_app(cfg, history_path="history.db"):
                 apps.remove(body["id"])
             elif op in ("fav", "unfav") and isinstance(body.get("id"), str):
                 apps.set_favorite(body["id"], op == "fav")
+            elif op == "order":
+                apps.set_order(body.get("ids"))
+            elif op == "widgets":
+                apps.set_widget_prefs(body.get("order"), body.get("hidden"))
             elif op == "restore":
                 apps.restore_hidden()
             else:
@@ -457,6 +468,64 @@ def create_app(cfg, history_path="history.db"):
         history.add_action("the dashboard", f"request {body.get('op')}", title)
         return jsonify({"ok": True})
 
+    icons = Icons()
+    family = cfg.get("family") or {}
+
+    @app.route("/api/icon")
+    def api_icon():
+        address = apps.address(request.args.get("id", "")[:120])
+        found = icons.get(address) if address and cfg.get("app_icons", True) else None
+        if not found:
+            return Response(status=404, headers={"Cache-Control": "private, max-age=3600"})
+        return Response(found[0], mimetype=found[1], headers={"Cache-Control": "private, max-age=86400",
+                                                              "X-Content-Type-Options": "nosniff"})
+
+    @app.route("/family")
+    def family_page():
+        return render_template("family.html")
+
+    @app.route("/api/family")
+    def api_family():
+        """Only what the family needs: chosen apps and new things to watch. Nothing about the servers."""
+        names = family.get("apps")
+        groups = family.get("groups") or ["Media"]
+        shown = [{"name": i["name"], "link": i["link"], "desc": i["desc"], "icon": i["icon"], "ok": i["ok"]}
+                 for g in apps.get() for i in g["items"]
+                 if i["link"] and (i["name"] in names if names else g["group"] in groups)]
+        found = media.overview(("recent",))["recent"] or []
+        return jsonify({"apps": shown, "recent": [{"title": r["title"], "image": r["image"]} for r in found]})
+
+    @app.route("/api/qr")
+    def api_qr():
+        try:
+            return Response(qr.svg(request.args.get("text", "")), mimetype="image/svg+xml")
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
+    @app.route("/sw.js")
+    def service_worker():
+        return Response(SERVICE_WORKER, mimetype="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.route("/api/push", methods=["POST"])
+    def api_push():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        if not push.enabled or not auth.enabled(cfg):
+            return jsonify({"error": "push notifications are not enabled"}), 403
+        body = request.get_json(silent=True) or {}
+        try:
+            if body.get("op") == "subscribe":
+                push.subscribe(body.get("subscription"))
+            elif body.get("op") == "unsubscribe":
+                push.unsubscribe(str(body.get("endpoint")))
+            elif body.get("op") == "test":
+                push.send("Purrmox", "Test notification")
+            else:
+                return jsonify({"error": "unknown operation"}), 400
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify({"ok": True})
+
     alerts.controllable = lambda gid: actions_on and gid not in protected
     telegram.handler = telegram_button
 
@@ -497,7 +566,7 @@ def create_app(cfg, history_path="history.db"):
             notifier.send("Purrmox started", "Monitoring is active.", "info")
 
     app.purrmox = SimpleNamespace(monitor=monitor, hosts=hosts, discovery=discovery, checker=checker, certs=certs,
-                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, schedules=schedules, media=media,
+                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, schedules=schedules, media=media, push=push,
                                   run_schedules=run_schedules, widgets=widgets, apps=apps,
                                   build_status=build_status, start_background=start_background)
     return app

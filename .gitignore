@@ -24,3 +24,5 @@ venv/
 apps_extra.json
 alert_settings.json
 schedules.json
+push_key.pem
+push_subs.json
