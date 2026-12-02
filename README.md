@@ -198,3 +198,11 @@ python -m unittest discover -s tests -v
 - Start, restart and shut down from an app tile (when power actions are enabled; protected guests are excluded).
 - Favorites at the top of the Home tab.
 - Interface is fully English.
+
+## v1.5
+- Alerts tab: quiet hours, morning summary, bundling of large outages, list of muted items.
+- Mute an app for 1 or 8 hours, or put its container in maintenance mode, from the tile menu.
+- Failed backup tasks are reported with the error lines from the task log.
+- Storage forecast per node (needs two days of data).
+- Optional Telegram buttons to start or restart a guest: set `buttons: true` under `telegram`. Only the configured chat
+  is accepted, protected guests are excluded, and the bot must not be polled by another program.

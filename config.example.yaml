@@ -121,3 +121,8 @@ telegram:
 # Per app item: guest: 102           # Proxmox guest id: backup badge and, with actions enabled, a start/restart menu
 # Extra widget types: transmission (user + key_env password), pihole (key_env = web password)
 # Widgets whose key_env variable is empty stay hidden.
+
+# --- v1.5 ---
+# alert_settings_file: alert_settings.json   # quiet hours, summary time and mutes set in the web UI
+# alerts: {disk_forecast_days: 14}
+# telegram: {buttons: false}                 # true = start/restart buttons in alerts (needs actions)

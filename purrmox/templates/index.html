@@ -257,6 +257,15 @@
 <footer>Click a row for details. Read-only unless actions are enabled.</footer>
 </section>
 <section class="pane" id="pane-alerts">
+<h2>Settings</h2>
+<form class="addform on" id="setForm">
+  <label class="note">Quiet from <input type="time" id="sQs"></label><label class="note">until <input type="time" id="sQe"></label>
+  <label class="note">Morning summary <input type="time" id="sSum"></label>
+  <label class="note"><input type="checkbox" id="sBundle"> Bundle more than 3 alerts</label>
+  <button class="btn" type="submit">Save</button>
+</form>
+<div class="note" style="margin:6px 0 0">Empty time = off. Node and Proxmox outages are always sent.</div>
+<div id="mutewrap" style="display:none"><h2>Muted</h2><div id="mutes"></div></div>
 <h2>Alert history (30 days)</h2>
 <div id="events"></div>
 </section>
@@ -352,14 +361,47 @@ async function runAction(act, id, name) {
     setTimeout(load, 3000);
   } catch (err) { toast("Request failed"); }
 }
-function openMenu(button, gid) {
-  const g = DATA.guests.find(x => x.id === gid), m = document.getElementById("menu");
-  m.innerHTML = '<div class="note" style="margin:0">' + esc(g.name) + " (" + gid + ")</div>" + DATA.actions.filter(a => a === "start" ? !g.running : g.running)
-    .map(a => '<button class="btn" data-act="' + a + '" data-id="' + gid + '" data-name="' + esc(g.name) + '">' + ACTION_NAMES[a] + '</button>').join("");
+function allApps(d) { return (d.apps || []).flatMap(g => g.items); }
+function muteKeys(i) { return ["app:" + i.id].concat(i.guest ? ["guest:" + i.guest] : []); }
+function isMuted(d, i) { const m = (d.alert_settings || {}).mutes || {}; return muteKeys(i).some(k => k in m); }
+function muteLabel(key) {
+  if (key.startsWith("app:")) { const a = allApps(DATA).find(i => "app:" + i.id === key); return a ? a.name : key.slice(4); }
+  if (key.startsWith("guest:")) { const g = DATA.guests.find(x => "guest:" + x.id === key); return (g ? g.name : "guest") + " (" + key.slice(6) + ")"; }
+  return key.slice(4);
+}
+function openMenu(button, itemId) {
+  const i = allApps(DATA).find(x => x.id === itemId), m = document.getElementById("menu");
+  if (!i) return;
+  const mutes = DATA.alert_settings.mutes, btn = (attrs, text) => '<button class="btn" ' + attrs + '>' + text + '</button>';
+  let html = '<div class="note" style="margin:0">' + esc(i.name) + (i.guest ? " (" + i.guest + ")" : "") + "</div>";
+  if (canControl(DATA, i.guest)) {
+    const g = DATA.guests.find(x => x.id === i.guest);
+    html += DATA.actions.filter(a => a === "start" ? !g.running : g.running).map(a => btn('data-act="' + a + '" data-id="' + g.id + '" data-name="' + esc(g.name) + '"', ACTION_NAMES[a])).join("");
+  }
+  const active = muteKeys(i).filter(k => k in mutes);
+  if (active.length) html += active.map(k => btn('data-unmute="' + esc(k) + '"', k.startsWith("guest:") ? "End maintenance" : "Unmute app")).join("");
+  else {
+    html += btn('data-mute="app:' + esc(i.id) + '" data-min="60"', "Mute 1 hour") + btn('data-mute="app:' + esc(i.id) + '" data-min="480"', "Mute 8 hours");
+    if (i.guest) html += btn('data-mute="guest:' + i.guest + '" data-min="0"', "Maintenance mode CT");
+  }
+  m.innerHTML = html;
   m.classList.add("on");
   const r = button.getBoundingClientRect();
   m.style.top = (r.bottom + window.scrollY + 4) + "px";
   m.style.left = Math.max(8, Math.min(r.right + window.scrollX - m.offsetWidth, document.documentElement.clientWidth - m.offsetWidth - 8)) + "px";
+}
+let settingsDirty = false;
+function renderSettings(d) {
+  const s = d.alert_settings; if (!s) return;
+  if (!settingsDirty) { sQs.value = s.quiet_start; sQe.value = s.quiet_end; sSum.value = s.summary_time; sBundle.checked = s.bundle; }
+  const keys = Object.keys(s.mutes);
+  document.getElementById("mutewrap").style.display = keys.length ? "block" : "none";
+  document.getElementById("mutes").innerHTML = keys.map(k => '<div class="event"><span>&#128277;</span><div><b>' + esc(muteLabel(k)) + '</b><div class="msg">' +
+    (k.startsWith("guest:") ? "Maintenance" : "App") + (s.mutes[k] ? " until " + new Date(s.mutes[k] * 1000).toLocaleString() : ", until switched off") +
+    '</div></div><button class="btn when" data-unmute="' + esc(k) + '">Unmute</button></div>').join("");
+}
+async function setAlerts(body, message) {
+  try { await post("/api/alert-settings", body); settingsDirty = false; if (message) toast(message); await load(); } catch (err) { toast(err.message); }
 }
 function renderEvents(list) {
   document.getElementById("events").innerHTML = list.map(e => '<div class="event"><span class="dot ' + (e.level === "ok" ? "ok" : e.level === "bad" ? "" : e.level === "warn" ? "warn" : "info") + '"></span><div><b>' +
@@ -399,7 +441,8 @@ function renderApps(d) {
         '</div><div class="appdesc">' + esc(i.desc || (down ? "offline" : i.ms != null ? i.ms + " ms" : "")) + bkBadge(d, i.guest) + '</div></span>' +
         (i.ok == null ? "" : '<span class="dot ' + (i.ok ? "ok" : "") + '"></span>') +
         '<button class="ibtn star' + (i.fav ? " is" : "") + '" data-fav="' + esc(i.id) + '" data-on="' + (i.fav ? 1 : 0) + '" title="Favorite">' + (i.fav ? "&#9733;" : "&#9734;") + '</button>' +
-        (canControl(d, i.guest) ? '<button class="ibtn more" data-guest="' + i.guest + '" title="Start, restart, shut down">&#8943;</button>' : "") +
+        (isMuted(d, i) ? '<span title="Alerts muted">&#128277;</span>' : "") +
+        '<button class="ibtn more" data-item="' + esc(i.id) + '" title="Actions and mute">&#8943;</button>' +
         '<button class="del" data-id="' + esc(i.id) + '" title="Remove">&times;</button>';
       return i.link ? '<a class="app' + (down ? " down" : "") + '" target="_blank" rel="noopener" href="' + esc(i.link) + '">' + inner + '</a>'
                     : '<div class="app' + (down ? " down" : "") + '">' + inner + '</div>';
@@ -450,6 +493,7 @@ function renderNodes(d) {
       meter("CPU", n.cpu + "%", Math.round(n.cpu)) +
       meter("RAM", gb(n.mem_used) + " / " + gb(n.mem_total) + " GB", pct(n.mem_used, n.mem_total)) +
       meter("Storage", gb(n.disk_used) + " / " + gb(n.disk_total) + " GB", pct(n.disk_used, n.disk_total)) +
+      ((d.forecasts || {})[n.name] != null ? '<div class="warn-t" style="font-size:12px;margin-top:4px">Full in about ' + d.forecasts[n.name] + ' days at the current growth</div>' : "") +
       '<div class="spark">' + spark(HIST["node:" + n.name]) + '</div></div>';
   }).join("") || '<div class="empty">No nodes found.</div>';
 }
@@ -581,7 +625,7 @@ function renderGuests(d) {
 
 function render() {
   if (!DATA) return;
-  renderTiles(DATA); renderApps(DATA); renderWidgets(DATA); renderResources(DATA); renderBookmarks(DATA); renderNodes(DATA); renderHosts(DATA); renderServices(DATA); renderCerts(DATA); renderChips(DATA); renderGuests(DATA);
+  renderTiles(DATA); renderSettings(DATA); renderApps(DATA); renderWidgets(DATA); renderResources(DATA); renderBookmarks(DATA); renderNodes(DATA); renderHosts(DATA); renderServices(DATA); renderCerts(DATA); renderChips(DATA); renderGuests(DATA);
 }
 
 async function load() {
@@ -633,7 +677,7 @@ document.getElementById("apps").addEventListener("click", async e => {
   const star = e.target.closest(".star"), more = e.target.closest(".more");
   if (star || more) {
     e.preventDefault(); e.stopPropagation();
-    if (more) { openMenu(more, parseInt(more.dataset.guest, 10)); return; }
+    if (more) { openMenu(more, more.dataset.item); return; }
     try { await post("/api/apps", { op: star.dataset.on === "1" ? "unfav" : "fav", id: star.dataset.fav }); load(); } catch (err) { toast(err.message); }
     return;
   }
@@ -671,10 +715,15 @@ document.getElementById("guests").addEventListener("click", async e => {
 });
 
 document.getElementById("menu").addEventListener("click", e => {
-  const b = e.target.closest("button[data-act]"); if (!b) return;
+  const b = e.target.closest("button"); if (!b) return;
   document.getElementById("menu").classList.remove("on");
-  runAction(b.dataset.act, parseInt(b.dataset.id, 10), b.dataset.name);
+  if (b.dataset.act) runAction(b.dataset.act, parseInt(b.dataset.id, 10), b.dataset.name);
+  else if (b.dataset.mute) setAlerts({ op: "mute", key: b.dataset.mute, minutes: parseInt(b.dataset.min, 10) }, "Muted");
+  else if (b.dataset.unmute) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted");
 });
+document.getElementById("mutes").addEventListener("click", e => { const b = e.target.closest("button[data-unmute]"); if (b) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted"); });
+document.getElementById("setForm").addEventListener("input", () => settingsDirty = true);
+document.getElementById("setForm").addEventListener("submit", e => { e.preventDefault(); setAlerts({ op: "save", quiet_start: sQs.value, quiet_end: sQe.value, summary_time: sSum.value, bundle: sBundle.checked }, "Saved"); });
 document.addEventListener("click", e => { if (!e.target.closest("#menu")) document.getElementById("menu").classList.remove("on"); });
 document.getElementById("tabs").addEventListener("click", e => { const t = e.target.closest(".tab"); if (t) { history.replaceState(null, "", "#" + t.dataset.tab); showTab(t.dataset.tab); } });
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));

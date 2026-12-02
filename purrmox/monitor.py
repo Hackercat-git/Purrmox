@@ -3,7 +3,7 @@ import copy
 import threading
 import time
 
-from purrmox.proxmox import ProxmoxError, list_backups, summarize
+from purrmox.proxmox import ProxmoxError, failed_backups, list_backups, summarize
 
 
 class Monitor:
@@ -18,6 +18,7 @@ class Monitor:
         self.updated = None
         self.backups = None
         self._backup_ts = 0
+        self.forecasts = {}
         self._lock = threading.Lock()
 
     def start(self):
@@ -40,21 +41,30 @@ class Monitor:
             summary = summarize(resources)
         except ProxmoxError as e:
             error = str(e)
+        failures = None
         if summary:
             self.discovery.update_resources(summary)
             self.history.record(summary)
+            self.history.record_disk(summary)
+            self.forecasts = {n["name"]: self.history.disk_forecast(n["name"]) for n in summary["nodes"]}
             if time.time() - self._backup_ts > 600:
                 self.backups = list_backups(self.client, resources)
                 self._backup_ts = time.time()
+                failures = failed_backups(self.client, [n["name"] for n in summary["nodes"] if n["online"]])
         with self._lock:
             self.summary, self.error, self.updated = summary, error, time.time()
+        apps = self.apps.status() if self.apps else []
+        self.alerts.begin()
         self.alerts.evaluate(summary, error, self.checker.get(), self.backups, self.certs.get())
-        if self.apps:
-            self.alerts.evaluate_apps(self.apps.status(), summary)
+        self.alerts.evaluate_apps(apps, summary)
+        self.alerts.evaluate_tasks(failures)
+        self.alerts.evaluate_forecast(self.forecasts)
         if self.hosts:
             hosts = self.hosts.get()
             self.history.record_hosts(hosts)
             self.alerts.evaluate_hosts(hosts)
+        self.alerts.flush()
+        self.alerts.tick(summary, self.backups, apps)
 
     def get(self):
         """Return a deep copy of the latest snapshot."""
