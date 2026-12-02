@@ -170,6 +170,114 @@ class OutageTests(unittest.TestCase):
         self.assertEqual([e["title"] for e in h.events()], ["two", "one"])
 
 
+class ButtonNotifier(FakeNotifier):
+    def send(self, title, text="", level="info", fields=None, ping=False, buttons=None):
+        super().send(title, text, level)
+        self.last_buttons = buttons
+        self.last_text = text
+
+
+class AlertControlTests(unittest.TestCase):
+    def test_mute_blocks_and_expires(self):
+        n = ButtonNotifier()
+        a = Alerts(n, {})
+        a.settings.mute("guest:1", 60)
+        a.send("x", keys=("guest:1",))
+        self.assertEqual(n.msgs, [])
+        a.settings.data["mutes"]["guest:1"] = 1
+        a.send("y", keys=("guest:1",))
+        self.assertEqual(n.msgs, [("y", "info")])
+        with self.assertRaises(ValueError):
+            a.settings.mute("nonsense")
+
+    def test_quiet_hours_hold_and_release(self):
+        import time
+        n = ButtonNotifier()
+        a = Alerts(n, {})
+        noon = time.mktime((2026, 1, 5, 12, 0, 0, 0, 0, -1))
+        night = time.mktime((2026, 1, 5, 23, 30, 0, 0, 0, -1))
+        a.settings.update({"quiet_start": "23:00", "quiet_end": "07:00"})
+        self.assertTrue(a.settings.quiet(night))
+        self.assertFalse(a.settings.quiet(noon))
+        a.settings.quiet = lambda now=None: True
+        a.send("held", level="bad")
+        a.send("urgent", level="bad", critical=True)
+        self.assertEqual([m[0] for m in n.msgs], ["urgent"])
+        a.settings.quiet = lambda now=None: False
+        a.tick(None, None)
+        self.assertEqual(n.msgs[-1][0], "While it was quiet: 1 alerts")
+
+    def test_bundling(self):
+        n = ButtonNotifier()
+        a = Alerts(n, {})
+        a.begin()
+        for i in range(5):
+            a.send(f"down {i}", level="bad")
+        a.flush()
+        self.assertEqual(n.msgs, [("5 alerts", "bad")])
+        self.assertIn("down 4", n.last_text)
+
+    def test_morning_summary_once_a_day(self):
+        import time
+        n = ButtonNotifier()
+        a = Alerts(n, {})
+        a.settings.update({"summary_time": "08:00"})
+        at = time.mktime((2026, 1, 5, 8, 10, 0, 0, 0, -1))
+        a.tick(snap(), None, [{"name": "web", "ok": False}], now=at)
+        a.tick(snap(), None, [], now=at + 60)
+        self.assertEqual([m[0] for m in n.msgs], ["Morning summary"])
+        self.assertIn("Apps down: web", n.last_text)
+        with self.assertRaises(ValueError):
+            a.settings.update({"summary_time": "25:99"})
+
+    def test_failed_backup_reported_once_after_baseline(self):
+        n = ButtonNotifier()
+        a = Alerts(n, {})
+        old = {"upid": "a", "guest": 1, "target": "guest 1", "reason": "old"}
+        new = {"upid": "b", "guest": 2, "target": "guest 2", "reason": "ERROR: disk full"}
+        a.evaluate_tasks([old])
+        a.evaluate_tasks([old, new])
+        a.evaluate_tasks([old, new])
+        self.assertEqual(n.msgs, [("Backup failed: guest 2", "bad")])
+        self.assertIn("disk full", n.last_text)
+
+    def test_failed_backups_parser(self):
+        from purrmox.proxmox import failed_backups
+
+        class C:
+            def _get(self, path):
+                if "/log" in path:
+                    return [{"t": "INFO: x"}, {"t": "ERROR: no space"}]
+                return [{"upid": "u1", "id": "101", "status": "OK", "endtime": 1},
+                        {"upid": "u2", "id": "102", "status": "job errors", "endtime": 2},
+                        {"upid": "u3", "id": "103"}]
+
+        out = failed_backups(C(), ["pve"])
+        self.assertEqual([(f["upid"], f["guest"], f["reason"]) for f in out], [("u2", 102, "ERROR: no space")])
+
+    def test_disk_forecast(self):
+        from purrmox.history import History
+        h = History(path=":memory:")
+        start = 1_700_000_000
+        for day in range(5):
+            h.last_disk = 0
+            h.record_disk({"nodes": [{"name": "pve", "online": True, "disk_used": 80 + day, "disk_total": 100}]},
+                          now=start + day * 86400)
+        self.assertEqual(h.disk_forecast("pve", now=start + 4 * 86400), 16)
+        self.assertIsNone(h.disk_forecast("other", now=start))
+
+    def test_telegram_buttons_only_for_configured_chat(self):
+        from purrmox.notifier import Telegram
+        t = Telegram({"enabled": True, "bot_token": "t", "chat_id": "5", "buttons": True})
+        pressed = []
+        t.handler = lambda data: pressed.append(data) or "ok"
+        t._api = lambda *a, **k: None
+        t.handle_update({"callback_query": {"id": "1", "data": "reboot:9", "message": {"chat": {"id": 6}}}})
+        self.assertEqual(pressed, [])
+        t.handle_update({"callback_query": {"id": "2", "data": "reboot:9", "message": {"chat": {"id": 5}}}})
+        self.assertEqual(pressed, ["reboot:9"])
+
+
 class FavoriteTests(unittest.TestCase):
     def test_favorites_persist_and_old_hidden_ids_migrate(self):
         import json

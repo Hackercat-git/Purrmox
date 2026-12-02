@@ -35,8 +35,8 @@ class Discord:
         if self.enabled:
             threading.Thread(target=self._worker, daemon=True).start()
 
-    def send(self, title, text="", level="info", fields=None, ping=False):
-        """Queue a message; it is delivered by a background worker."""
+    def send(self, title, text="", level="info", fields=None, ping=False, buttons=None):
+        """Queue a message; it is delivered by a background worker. Buttons are only supported by Telegram."""
         if self.enabled:
             self.q.put((title, text, level, fields or [], ping))
 
@@ -100,15 +100,50 @@ class Telegram:
         self.token = os.environ.get("TELEGRAM_BOT_TOKEN") or cfg.get("bot_token") or ""
         self.chat_id = str(cfg.get("chat_id") or "")
         self.enabled = bool(cfg.get("enabled") and self.token and self.chat_id)
+        self.buttons = bool(cfg.get("buttons"))   # opt-in: lets this chat start and restart guests
+        self.handler = None
         self.q = queue.Queue()
 
     def start(self):
         if self.enabled:
             threading.Thread(target=self._worker, daemon=True).start()
+            if self.buttons and self.handler:
+                threading.Thread(target=self._listen, daemon=True).start()
 
-    def send(self, title, text="", level="info", fields=None, ping=False):
+    def send(self, title, text="", level="info", fields=None, ping=False, buttons=None):
         if self.enabled:
-            self.q.put((title, text, level, fields or [], ping))
+            self.q.put((title, text, level, fields or [], ping, buttons if self.buttons else None))
+
+    def _api(self, method, payload, timeout=10):
+        r = requests.post(f"https://api.telegram.org/bot{self.token}/{method}", json=payload, timeout=timeout)
+        r.raise_for_status()
+        return r.json().get("result")
+
+    def handle_update(self, update):
+        """Answer one button press. Only the configured chat is accepted."""
+        query = update.get("callback_query") or {}
+        if str(((query.get("message") or {}).get("chat") or {}).get("id")) != self.chat_id or not self.handler:
+            return None
+        reply = self.handler(str(query.get("data") or ""))
+        self._api("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": reply[:190]})
+        self.send(reply)
+        return reply
+
+    def _listen(self):
+        offset, first = -1, True
+        while True:
+            try:
+                updates = self._api("getUpdates", {"offset": offset, "timeout": 0 if first else 30,
+                                                   "allowed_updates": ["callback_query"]}, timeout=40) or []
+                for u in updates:
+                    offset = u["update_id"] + 1
+                    if not first:   # presses made while Purrmox was down are ignored
+                        self.handle_update(u)
+                if first:
+                    first, offset = False, max(offset, 0)
+            except Exception as e:  # noqa: BLE001 - the listener must keep running
+                print(f"[telegram] listener: {e.__class__.__name__}", file=sys.stderr)
+                time.sleep(30)
 
     def _worker(self):
         while True:
@@ -119,16 +154,18 @@ class Telegram:
                 print(f"[telegram] sending failed: {e.__class__.__name__}", file=sys.stderr)
             time.sleep(1)
 
-    def _post(self, title, text, level, fields, ping):
+    def _post(self, title, text, level, fields, ping, buttons=None):
         icons = {"info": "ℹ️", "ok": "✅", "warn": "⚠️", "bad": "🔴"}
         icon = icons.get(level, "ℹ️")
-        msg = f"{icon} *{title}*"
+        msg = f"{icon} {title}"
         if text:
             msg += f"\n{text}"
         if fields:
             msg += "\n" + " · ".join(f"{k}: {v}" for k, v in fields[:5])
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
-        payload = {"chat_id": self.chat_id, "text": msg, "parse_mode": "Markdown"}
+        payload = {"chat_id": self.chat_id, "text": msg[:4000]}
+        if buttons:
+            payload["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]}
         try:
             requests.post(url, json=payload, timeout=10)
         except requests.RequestException as e:
@@ -141,9 +178,9 @@ class MultiNotifier:
     def __init__(self, *notifiers):
         self.notifiers = [n for n in notifiers if n.enabled]
 
-    def send(self, title, text="", level="info", fields=None, ping=False):
+    def send(self, title, text="", level="info", fields=None, ping=False, buttons=None):
         for n in self.notifiers:
-            n.send(title, text, level, fields, ping)
+            n.send(title, text, level, fields, ping, buttons=buttons)
 
     def start(self):
         for n in self.notifiers:

@@ -10,6 +10,7 @@ from flask import Flask, Response, jsonify, render_template, request
 from purrmox import __version__, auth
 from purrmox import assets
 from purrmox.alerts import Alerts
+from purrmox.alertsettings import AlertSettings
 from purrmox.apps import Apps
 from purrmox.certs import CertChecker
 from purrmox.config import DEFAULT_PATH, load_config
@@ -54,7 +55,8 @@ def create_app(cfg, history_path="history.db"):
     discord = Discord(cfg.get("discord"))
     telegram = Telegram(cfg.get("telegram"))
     notifier = MultiNotifier(discord, telegram)
-    alerts = Alerts(notifier, cfg, history)
+    settings = AlertSettings(cfg.get("alert_settings_file", "alert_settings.json"), cfg.get("alerts"))
+    alerts = Alerts(notifier, cfg, history, settings)
     hosts = HostPoller(cfg.get("hosts"), interval=cfg.get("poll_seconds", 30))
     monitor = Monitor(client, discovery, checker, certs, history, alerts, poll_seconds=cfg.get("poll_seconds", 30),
                       hosts=hosts, apps=apps)
@@ -96,6 +98,8 @@ def create_app(cfg, history_path="history.db"):
         data["alerts_on"] = notifier.enabled
         data["alerts_via"] = [type(n).__name__ for n in notifier.notifiers]
         data["protected"] = sorted(protected)
+        data["alert_settings"] = settings.public()
+        data["forecasts"] = monitor.forecasts
         data["backup_hours"] = alerts.backup_hours
         data["now"] = int(time.time())
         data["version"] = __version__
@@ -201,29 +205,63 @@ def create_app(cfg, history_path="history.db"):
         if request.headers.get("X-Purrmox") != "1":
             return jsonify({"error": "invalid request"}), 400
         body = request.get_json(silent=True) or {}
-        act_name = body.get("action")
         try:
             gid = int(body.get("id"))
         except (TypeError, ValueError):
             return jsonify({"error": "invalid id"}), 400
+        error, code = run_power(gid, body.get("action"), "the dashboard")
+        return (jsonify({"error": error}), code) if error else jsonify({"ok": True})
+
+    def run_power(gid, act_name, source):
+        """Run a power action after all checks. Returns (error message or None, HTTP status)."""
+        if not actions_on:
+            return "actions are disabled", 403
         if act_name not in allowed_actions or gid in protected:
-            return jsonify({"error": "action not allowed"}), 403
+            return "action not allowed", 403
         now = time.time()
         action_log[:] = [t for t in action_log if now - t < 60]
         if len(action_log) >= 5:
-            return jsonify({"error": "too many actions, please wait"}), 429
+            return "too many actions, please wait", 429
         # Node and type always come from the server-side snapshot, never from the client.
         guest = next((g for g in (monitor.get()["summary"] or {"guests": []})["guests"] if g["id"] == gid), None)
         if not guest:
-            return jsonify({"error": "unknown VM or container"}), 404
+            return "unknown VM or container", 404
         kind = "qemu" if guest["type"] == "VM" else "lxc"
         try:
             action_client.post(f"/nodes/{guest['node']}/{kind}/{gid}/status/{act_name}")
         except ProxmoxError as e:
-            return jsonify({"error": str(e)}), 502
+            return str(e), 502
         action_log.append(now)
-        alerts.send(f"Action executed: {act_name}", f"{guest['name']} ({guest['type']} {gid}) via Purrmox.", "info")
-        return jsonify({"ok": True})
+        alerts.send(f"Action executed: {act_name}", f"{guest['name']} ({guest['type']} {gid}) via {source}.", "info")
+        return None, 200
+
+    def telegram_button(data):
+        act_name, _, gid = data.partition(":")
+        if act_name not in ("start", "reboot") or not gid.isdigit():
+            return "Unknown button"
+        error, _code = run_power(int(gid), act_name, "Telegram")
+        return f"Failed: {error}" if error else f"{act_name} sent to {gid}"
+
+    alerts.controllable = lambda gid: actions_on and gid not in protected
+    telegram.handler = telegram_button
+
+    @app.route("/api/alert-settings", methods=["POST"])
+    def api_alert_settings():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        body = request.get_json(silent=True) or {}
+        try:
+            if body.get("op") == "save":
+                settings.update(body)
+            elif body.get("op") == "mute":
+                settings.mute(body.get("key"), max(0, min(int(body.get("minutes") or 0), 60 * 24 * 30)))
+            elif body.get("op") == "unmute":
+                settings.unmute(str(body.get("key")))
+            else:
+                return jsonify({"error": "unknown operation"}), 400
+        except (TypeError, ValueError) as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify({"ok": True, "settings": settings.public()})
 
     def start_background():
         """Start all background workers (discovery, checks, notifications, monitoring)."""
@@ -241,7 +279,7 @@ def create_app(cfg, history_path="history.db"):
             notifier.send("Purrmox started", "Monitoring is active.", "info")
 
     app.purrmox = SimpleNamespace(monitor=monitor, hosts=hosts, discovery=discovery, checker=checker, certs=certs,
-                                  history=history, notifier=notifier, alerts=alerts, widgets=widgets, apps=apps,
+                                  history=history, notifier=notifier, alerts=alerts, settings=settings, run_power=run_power, widgets=widgets, apps=apps,
                                   build_status=build_status, start_background=start_background)
     return app
 

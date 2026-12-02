@@ -200,3 +200,27 @@ def list_backups(client, resources):
             if not cur or ctime > cur["last"]:
                 result[int(vmid)] = {"last": ctime, "size": it.get("size", 0), "storage": r["storage"]}
     return result if seen else None
+
+
+def failed_backups(client, nodes, limit=20):
+    """Recent vzdump tasks that ended in an error, with the first error lines of their log. None if unreadable."""
+    result, seen = [], False
+    for node in nodes:
+        try:
+            tasks = client._get(f"/nodes/{node}/tasks?typefilter=vzdump&limit={limit}")
+        except ProxmoxError:
+            continue
+        seen = True
+        for t in tasks or []:
+            status = str(t.get("status") or "")
+            if not t.get("endtime") or status == "OK" or status.startswith("WARNINGS"):
+                continue
+            guest = int(t["id"]) if str(t.get("id") or "").isdigit() else None
+            try:
+                lines = client._get(f"/nodes/{node}/tasks/{t['upid']}/log?limit=1000")
+                reason = "\n".join([str(x.get("t", "")) for x in lines if "ERROR" in str(x.get("t", ""))][:3])
+            except ProxmoxError:
+                reason = ""
+            result.append({"upid": t["upid"], "guest": guest, "status": status, "reason": (reason or status)[:600],
+                           "target": f"guest {guest}" if guest else f"job on {node}", "end": t.get("endtime")})
+    return result if seen else None

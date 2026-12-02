@@ -1,15 +1,25 @@
 """Decides when a notification is sent, avoiding spam through thresholds and cooldowns."""
 import time
 
+from purrmox.alertsettings import AlertSettings
 from purrmox.proxmox import disk_percent, mem_percent
+
+RANK = {"info": 0, "ok": 1, "warn": 2, "bad": 3}
+BUNDLE_OVER = 3
 
 
 class Alerts:
-    def __init__(self, notifier, cfg, history=None):
+    def __init__(self, notifier, cfg, history=None, settings=None):
         a = (cfg or {}).get("alerts") or {}
         self.n = notifier
         self.history = history
         self.apps_ready = False
+        self.settings = settings or AlertSettings()
+        self.controllable = lambda guest_id: False   # set by the app when power actions are enabled
+        self.batch = None
+        self.held = []
+        self.seen_tasks = None
+        self.forecast_days = a.get("disk_forecast_days", 14)
         self.ram = a.get("ram_percent", 90)
         self.disk = a.get("disk_percent", 90)
         self.backup_hours = a.get("backup_max_age_hours", 48)
@@ -24,11 +34,97 @@ class Alerts:
         self.hosts_ready = False
         self.started = time.time()
 
-    def send(self, title, text="", level="info", fields=None, ping=False):
-        """Log the message for the dashboard and pass it to the notifiers."""
+    def send(self, title, text="", level="info", fields=None, ping=False, keys=(), critical=False, buttons=None):
+        """Log the message and deliver it, unless it is muted. Quiet hours hold back everything that is not critical."""
+        muted = self.settings.muted(keys)
         if self.history:
-            self.history.add_event(title, text, level)
-        self.n.send(title, text, level, fields, ping)
+            self.history.add_event(title + (" (muted)" if muted else ""), text, level)
+        if muted:
+            return
+        if not critical and self.settings.quiet():
+            self.held.append((title, level))
+            return
+        message = (title, text, level, fields, ping, buttons)
+        if self.batch is None:
+            self._deliver(*message)
+        else:
+            self.batch.append(message)
+
+    def _deliver(self, title, text, level, fields, ping, buttons):
+        extra = {"buttons": buttons} if buttons else {}
+        self.n.send(title, text, level, fields, ping, **extra)
+
+    def begin(self):
+        """Collect the messages of one check round so a large outage becomes a single message."""
+        self.batch = []
+
+    def flush(self):
+        batch, self.batch = self.batch or [], None
+        if self.settings.data["bundle"] and len(batch) > BUNDLE_OVER:
+            level = max((m[2] for m in batch), key=lambda x: RANK.get(x, 0))
+            self._deliver(f"{len(batch)} alerts", "\n".join(m[0] for m in batch)[:3000], level, None,
+                          any(m[4] for m in batch), None)
+        else:
+            for m in batch:
+                self._deliver(*m)
+
+    def tick(self, summary, backups, apps=None, now=None):
+        """Release messages held during quiet hours and send the morning summary."""
+        if self.held and not self.settings.quiet(now):
+            held, self.held = self.held, []
+            level = max((m[1] for m in held), key=lambda x: RANK.get(x, 0))
+            self._deliver(f"While it was quiet: {len(held)} alerts", "\n".join(m[0] for m in held)[:3000], level,
+                          None, False, None)
+        if summary and self.settings.summary_due(now):
+            self._deliver("Morning summary", self.summary_text(summary, backups, apps, now), "info", None, False, None)
+
+    def summary_text(self, summary, backups, apps=None, now=None):
+        now = now or time.time()
+        guests = summary["guests"]
+        lines = [f"Guests running: {sum(g['running'] for g in guests)}/{len(guests)}"]
+        down = [a["name"] for a in apps or [] if not a["ok"]]
+        lines.append("Apps down: " + (", ".join(down) if down else "none"))
+        for n in summary["nodes"]:
+            lines.append(f"{n['name']}: storage {disk_percent(n):.0f}%, RAM {mem_percent(n):.0f}%")
+        if backups is not None:
+            limit = now - self.backup_hours * 3600
+            old = [g["name"] for g in guests if g["running"] and g["id"] not in self.backup_ignore
+                   and (g["id"] not in backups or backups[g["id"]]["last"] < limit)]
+            lines.append("Running guests without a recent backup: " + (", ".join(old) if old else "none"))
+        if self.history:
+            count = sum(1 for e in self.history.events() if e["t"] > now - 86400 and e["level"] in ("bad", "warn"))
+            lines.append(f"Warnings in the last 24 h: {count}")
+        return "\n".join(lines)[:3000]
+
+    def evaluate_tasks(self, failures):
+        """Report backup tasks that failed since the previous check. The first call only records a baseline."""
+        if failures is None:
+            return
+        if self.seen_tasks is None:
+            self.seen_tasks = {f["upid"] for f in failures}
+            return
+        for f in failures:
+            if f["upid"] not in self.seen_tasks:
+                self.seen_tasks.add(f["upid"])
+                keys = (f"guest:{f['guest']}",) if f.get("guest") else ()
+                self.send(f"Backup failed: {f['target']}", f.get("reason") or f.get("status", ""), "bad", ping=True,
+                          keys=keys)
+
+    def evaluate_forecast(self, forecasts):
+        for name, days in (forecasts or {}).items():
+            if days is not None and days <= self.forecast_days and self._cool("forecast:" + name, 7 * 86400):
+                self.send(f"Storage on {name} full in about {days} days", "Based on the growth of the last weeks.",
+                          "warn")
+
+    def _buttons(self, guest_id, action):
+        if not guest_id or not self.controllable(guest_id):
+            return None
+        label = "Start" if action == "start" else "Restart"
+        return [(f"{label} {guest_id}", f"{action}:{guest_id}")]
+
+    @staticmethod
+    def _app_keys(a):
+        return ("app:" + a["id"],) + ((f"guest:{a['guest']}",) if a.get("guest") else ())
 
     def evaluate_apps(self, apps, summary=None):
         """Outage and recovery messages for app tiles. A stopped guest is already reported, so its apps stay quiet."""
@@ -44,10 +140,11 @@ class Alerts:
                 self.state[key + ":down"] = not a["ok"]   # silent baseline
             elif fails >= 2 and not down:
                 self.state[key + ":down"] = True
-                self.send(f"App down: {a['name']}", "Two consecutive checks failed.", "bad", ping=True)
+                self.send(f"App down: {a['name']}", "Two consecutive checks failed.", "bad", ping=True,
+                          keys=self._app_keys(a), buttons=self._buttons(a.get("guest"), "reboot"))
             elif a["ok"] and down:
                 self.state[key + ":down"] = False
-                self.send(f"App recovered: {a['name']}", "", "ok")
+                self.send(f"App recovered: {a['name']}", "", "ok", keys=self._app_keys(a))
         if apps:
             self.apps_ready = True
 
@@ -63,7 +160,7 @@ class Alerts:
         """Compare the latest snapshot with the previous state and send notifications for changes."""
         prev = self.state.get("proxmox_error")
         if self.ready and error and not prev:
-            self.send("Proxmox unreachable", error, "bad", ping=True)
+            self.send("Proxmox unreachable", error, "bad", ping=True, critical=True)
         if self.ready and prev and not error:
             self.send("Proxmox reachable again", "", "ok")
         self.state["proxmox_error"] = bool(error)
@@ -110,7 +207,8 @@ class Alerts:
             key = "node:" + n["name"]
             was = self.state.get(key)
             if self.ready and was is True and not n["online"]:
-                self.send(f"Node offline: {n['name']}", "The node is no longer responding.", "bad", ping=True)
+                self.send(f"Node offline: {n['name']}", "The node is no longer responding.", "bad", ping=True,
+                            critical=True)
             if self.ready and was is False and n["online"]:
                 self.send(f"Node back online: {n['name']}", "", "ok")
             self.state[key] = n["online"]
@@ -130,9 +228,10 @@ class Alerts:
             name = f"{g['name']} ({g['type']} {g['id']})"
             if self.ready and g["id"] not in self.ignore:
                 if was is True and not g["running"]:
-                    self.send(f"Stopped: {name}", f"On node {g['node']}.", "bad", ping=True)
+                    self.send(f"Stopped: {name}", f"On node {g['node']}.", "bad", ping=True, keys=(key,),
+                              buttons=self._buttons(g["id"], "start"))
                 elif was is False and g["running"]:
-                    self.send(f"Started: {name}", f"On node {g['node']}.", "ok")
+                    self.send(f"Started: {name}", f"On node {g['node']}.", "ok", keys=(key,))
             self.state[key] = g["running"]
 
     def _services(self, services):
@@ -145,11 +244,12 @@ class Alerts:
             if fails >= 2 and not down:
                 self.state[key + ":down"] = True
                 if self.ready:
-                    self.send(f"Service down: {s['name']}", "Two consecutive checks failed.", "bad", ping=True)
+                    self.send(f"Service down: {s['name']}", "Two consecutive checks failed.", "bad", ping=True,
+                              keys=(key,))
             elif s["ok"] and down:
                 self.state[key + ":down"] = False
                 if self.ready:
-                    self.send(f"Service recovered: {s['name']}", "", "ok")
+                    self.send(f"Service recovered: {s['name']}", "", "ok", keys=(key,))
 
     def _daily(self, summary, backups, certs):
         if backups is not None:

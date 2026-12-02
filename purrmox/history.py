@@ -3,7 +3,7 @@ import sqlite3
 import threading
 import time
 
-from purrmox.proxmox import mem_percent
+from purrmox.proxmox import disk_percent, mem_percent
 
 
 class History:
@@ -17,12 +17,43 @@ class History:
         self.last_record = 0
         self.last_host_record = 0
         self.last_prune = 0
+        self.last_disk = 0
         with self.lock:
             self.conn.execute("CREATE TABLE IF NOT EXISTS samples "
                               "(ts INTEGER, kind TEXT, name TEXT, cpu REAL, mem REAL)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx ON samples(kind, name, ts)")
+            self.conn.execute("CREATE TABLE IF NOT EXISTS disk (ts INTEGER, name TEXT, pct REAL)")
             self.conn.execute("CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, title TEXT, text TEXT)")
             self.conn.commit()
+
+    def record_disk(self, summary, now=None, keep_days=60):
+        """Store node storage use once an hour, kept longer than the other samples for the forecast."""
+        now = int(now or time.time())
+        if now - self.last_disk < 3600:
+            return
+        rows = [(now, n["name"], disk_percent(n)) for n in summary["nodes"] if n["online"] and n.get("disk_total")]
+        with self.lock:
+            self.conn.executemany("INSERT INTO disk VALUES (?,?,?)", rows)
+            self.conn.execute("DELETE FROM disk WHERE ts < ?", (now - keep_days * 86400,))
+            self.conn.commit()
+        self.last_disk = now
+
+    def disk_forecast(self, name, now=None, window_days=14, min_hours=48):
+        """Days until the storage is full (linear trend), or None when unknown, not growing or over a year away."""
+        now = int(now or time.time())
+        with self.lock:
+            rows = self.conn.execute("SELECT ts, pct FROM disk WHERE name=? AND ts>=? ORDER BY ts",
+                                     (name, now - window_days * 86400)).fetchall()
+        if len(rows) < 3 or rows[-1][0] - rows[0][0] < min_hours * 3600:
+            return None
+        mx = sum(r[0] for r in rows) / len(rows)
+        my = sum(r[1] for r in rows) / len(rows)
+        var = sum((r[0] - mx) ** 2 for r in rows)
+        slope = sum((r[0] - mx) * (r[1] - my) for r in rows) / var * 86400   # percent per day
+        if slope <= 0.01:
+            return None
+        days = (100 - rows[-1][1]) / slope
+        return max(0, round(days)) if days <= 365 else None
 
     def record(self, summary):
         """Store one sample per online node and running guest, at most once per interval."""
