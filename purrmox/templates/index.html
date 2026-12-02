@@ -211,7 +211,7 @@
 </header>
 
 <div id="err" class="err"></div>
-<nav class="tabs" id="tabs"><button class="tab" data-tab="home">Home</button><button class="tab" data-tab="server">Server</button><button class="tab" data-tab="alerts">Alerts</button></nav>
+<nav class="tabs" id="tabs"><button class="tab" data-tab="home">Home</button><button class="tab" data-tab="server">Server</button><button class="tab" data-tab="backups">Backups</button><button class="tab" data-tab="alerts">Alerts</button></nav>
 <section class="pane" id="pane-home">
 <div class="toolbar2">
   <input class="search" id="appq" placeholder="Search apps... (Enter opens the first)" autocomplete="off">
@@ -270,6 +270,14 @@
   </table>
 </div>
 <footer>Click a row for details. Read-only unless actions are enabled.</footer>
+</section>
+<section class="pane" id="pane-backups">
+<div id="advwrap" style="display:none"><h2>Advice</h2><div class="rows" id="adv"></div></div>
+<div id="bgwrap" style="display:none"><h2>Per guest</h2><div class="rows" id="bg"></div></div>
+<div id="runwrap" style="display:none"><h2>Recent backup runs</h2><div class="rows" id="run"></div></div>
+<div id="bigwrap" style="display:none"><h2>Largest archives</h2><div class="rows" id="big"></div></div>
+<div id="copywrap" style="display:none"><h2>File copies</h2><div class="rows" id="copy"></div></div>
+<div id="testwrap" style="display:none"><h2>Restore test</h2><div class="rows" id="test"></div></div>
 </section>
 <section class="pane" id="pane-alerts">
 <h2>Settings</h2>
@@ -426,14 +434,32 @@ function renderEvents(list) {
 async function loadEvents() {
   try { renderEvents((await (await fetch("/api/events")).json()).events || []); } catch (e) {}
 }
+function duration(s) { return s == null ? "running" : s < 90 ? s + " s" : Math.round(s / 60) + " min"; }
+function renderBackups(b) {
+  const when = t => new Date(t * 1000).toLocaleString();
+  box("adv", b.advice.map(a => '<div class="r"><span>' + esc(a) + '</span></div>'));
+  box("bg", b.rows.map(r => { const h = r.latest ? (b.now - r.latest) / 3600 : null; return '<div class="r"><span>' + esc(r.name) + ' <span class="note">' + r.id + (r.running ? "" : " stopped") + '</span></span><span>' +
+    (h == null ? '<b class="bad-t">no backup</b>' : '<b class="' + (h > (DATA ? DATA.backup_hours : 48) ? "warn-t" : "ok-t") + '">' + age(h) + ' ago</b> · ' + r.count + 'x · ' + size(r.size) + ' · ' + esc(r.storages.join(", "))) +
+    (b.backup_now ? ' <button class="btn" data-backup="' + r.id + '" data-name="' + esc(r.name) + '">Back up now</button>' : "") + '</span></div>'; }));
+  box("run", b.runs.map(r => '<div class="r"><span>' + (r.guest ? "Guest " + r.guest : "Scheduled job") + ' <span class="note">' + esc(r.node) + '</span></span><span>' + when(r.start) + ' · ' + duration(r.seconds) + ' · <b class="' + (r.status === "OK" ? "ok-t" : r.status === "running" ? "" : "bad-t") + '">' + esc(r.status.slice(0, 60)) + '</b></span></div>'));
+  const totals = b.totals.map(t => '<div class="r note">' + esc(t.storage + " on " + t.node) + ': ' + t.count + (t.count === 1 ? ' archive, ' : ' archives, ') + size(t.size) + '</div>');
+  box("big", b.largest.map(i => '<div class="r"><span>' + esc(i.name) + ' <span class="note">' + i.guest + '</span></span><span>' + size(i.size) + ' · ' + esc(i.storage) + ' · ' + when(i.time) + '</span></div>').concat(totals));
+  box("copy", b.copies.map(c => '<div class="r"><span>' + esc(c.name) + '</span><span><b class="' + (c.copied >= c.files ? "ok-t" : "warn-t") + '">' + c.copied + ' of ' + c.files + ' files copied</b> · source ' + size(c.bytes) + '</span></div>')
+    .concat(b.copies.length ? ['<div class="r note">Checked ' + when(b.copies_ts) + '</div>'] : []));
+  box("test", b.restore_days ? ['<div class="r"><span>' + (b.restore_tested ? "Last restore test: " + when(b.restore_tested) : "No restore test recorded yet") + ' <span class="note">reminder after ' + b.restore_days + ' days</span></span><button class="btn" data-tested="1">I tested a restore today</button></div>'] : []);
+}
+async function loadBackups() {
+  try { renderBackups(await (await fetch("/api/backups")).json()); } catch (e) {}
+}
 let activeTab = "home";
 function showTab(name) {
-  activeTab = ["home", "server", "alerts"].includes(name) ? name : "home";
+  activeTab = ["home", "server", "backups", "alerts"].includes(name) ? name : "home";
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.tab === activeTab));
   document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + activeTab));
   document.getElementById("menu").classList.remove("on");
   try { localStorage.setItem("tab", activeTab); } catch (e) {}
   if (activeTab === "alerts") loadEvents();
+  if (activeTab === "backups") loadBackups();
 }
 
 function renderApps(d) {
@@ -696,6 +722,7 @@ async function load() {
     document.getElementById("updated").textContent = DATA.updated;
     render();
     if (activeTab === "alerts") loadEvents();
+    if (activeTab === "backups") loadBackups();
   } catch (e) {
     err.style.display = "block"; err.textContent = "Purrmox server unreachable";
     conn.className = "dot"; ct.textContent = "Offline";
@@ -778,6 +805,14 @@ document.getElementById("menu").addEventListener("click", e => {
 document.getElementById("speed").addEventListener("click", async e => {
   if (!e.target.closest("#speedBtn")) return;
   try { await post("/api/speedtest", {}); toast("Speed test started"); load(); } catch (err) { toast(err.message); }
+});
+document.getElementById("pane-backups").addEventListener("click", async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  try {
+    if (b.dataset.tested) { await post("/api/alert-settings", { op: "restore_tested" }); toast("Recorded"); }
+    else if (b.dataset.backup && confirm("Start a backup of " + b.dataset.name + " now?")) { await post("/api/backup", { id: parseInt(b.dataset.backup, 10) }); toast("Backup started"); }
+    loadBackups();
+  } catch (err) { toast(err.message); }
 });
 document.getElementById("mutes").addEventListener("click", e => { const b = e.target.closest("button[data-unmute]"); if (b) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted"); });
 document.getElementById("setForm").addEventListener("input", () => settingsDirty = true);

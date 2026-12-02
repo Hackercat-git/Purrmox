@@ -214,3 +214,10 @@ python -m unittest discover -s tests -v
 - Processor temperature and pending apt updates per container, exported by `install/pve-host-facts.sh` on the host.
 - Optional internet speed test with history (Cloudflare endpoint).
 - Alerts for failing or worn disks and a hot processor.
+
+## v1.7
+- Backups tab: advice, state per guest, recent runs with duration, largest archives and totals per storage.
+- Optional "Back up now" button (`backup_now: {enabled, storage}`, needs actions and `VM.Backup` plus
+  `Datastore.AllocateSpace` for the action token). It never prunes older archives.
+- Monthly reminder to test a restore.
+- File copies listed in `/etc/purrmox-copies.conf` on the host are checked and reported when they fall behind.

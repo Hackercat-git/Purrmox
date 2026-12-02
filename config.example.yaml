@@ -131,3 +131,7 @@ telegram:
 # facts_file: /var/lib/purrmox/host_facts.json   # written by install/pve-host-facts.sh on the Proxmox host
 # speedtest: {enabled: false, interval_hours: 12, download_mb: 25, upload_mb: 10}   # uses speed.cloudflare.com
 # alerts: {temp_celsius: 85, disk_life_percent: 20}
+
+# --- v1.7 ---
+# backup_now: {enabled: false, storage: "backup-storage"}   # uses the action token
+# alerts: {restore_test_days: 30}                            # 0 = no reminder

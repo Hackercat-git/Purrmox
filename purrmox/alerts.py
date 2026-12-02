@@ -22,6 +22,7 @@ class Alerts:
         self.forecast_days = a.get("disk_forecast_days", 14)
         self.temp_limit = a.get("temp_celsius", 85)
         self.disk_life = a.get("disk_life_percent", 20)
+        self.restore_days = a.get("restore_test_days", 30)
         self.ram = a.get("ram_percent", 90)
         self.disk = a.get("disk_percent", 90)
         self.backup_hours = a.get("backup_max_age_hours", 48)
@@ -133,6 +134,21 @@ class Alerts:
             self.counts[key] = self.counts.get(key, 0) + 1 if value >= self.temp_limit else 0
             if self.counts[key] >= 3 and self._cool(key):
                 self.send(f"{name} is hot: {value:.0f} C", f"Limit is {self.temp_limit} C.", "warn", ping=True)
+
+    def evaluate_copies(self, copies):
+        """Weekly reminder when a plain file copy has fallen behind its source."""
+        for c in copies or []:
+            missing = c["files"] - c["copied"]
+            if missing > 0 and self._cool("copy:" + c["name"], 7 * 86400):
+                self.send(f"Copy of {c['name']} is behind", f"{missing} of {c['files']} files are not in the copy.",
+                          "warn")
+
+    def evaluate_restore(self, now=None):
+        if not self.restore_days:
+            return
+        age = self.settings.restore_age(now)
+        if age >= self.restore_days and self._cool("restore", 7 * 86400):
+            self.send("Time to test a restore", f"No restore test recorded for {age} days.", "info")
 
     def _buttons(self, guest_id, action):
         if not guest_id or not self.controllable(guest_id):

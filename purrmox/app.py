@@ -9,6 +9,7 @@ from flask import Flask, Response, jsonify, render_template, request
 
 from purrmox import __version__, auth
 from purrmox import assets
+from purrmox import backups as backup_info
 from purrmox.alerts import Alerts
 from purrmox.alertsettings import AlertSettings
 from purrmox.apps import Apps
@@ -264,6 +265,48 @@ def create_app(cfg, history_path="history.db"):
         error, _code = run_power(int(gid), act_name, "Telegram")
         return f"Failed: {error}" if error else f"{act_name} sent to {gid}"
 
+    bcfg = cfg.get("backup_now") or {}
+    backup_on = bool(actions_on and bcfg.get("enabled") and bcfg.get("storage"))
+    backup_log = []
+
+    @app.route("/api/backups")
+    def api_backups():
+        snap = monitor.get()
+        guests = (snap["summary"] or {"guests": []})["guests"]
+        out = backup_info.overview(monitor.inventory, guests, monitor.storages)
+        out.update(runs=monitor.runs, now=int(time.time()), backup_now=backup_on, copies=monitor.facts["copies"],
+                   copies_ts=monitor.facts["copies_ts"], restore_tested=settings.data["restore_tested"],
+                   restore_days=alerts.restore_days)
+        return jsonify(out)
+
+    @app.route("/api/backup", methods=["POST"])
+    def api_backup():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        if not backup_on:
+            return jsonify({"error": "backup on demand is disabled"}), 403
+        try:
+            gid = int((request.get_json(silent=True) or {}).get("id"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "invalid id"}), 400
+        guest = next((g for g in (monitor.get()["summary"] or {"guests": []})["guests"] if g["id"] == gid), None)
+        if not guest:
+            return jsonify({"error": "unknown VM or container"}), 404
+        now = time.time()
+        backup_log[:] = [t for t in backup_log if now - t < 600]
+        if len(backup_log) >= 3:
+            return jsonify({"error": "three backups started in ten minutes, please wait"}), 429
+        try:
+            # remove=0: starting a backup from the dashboard never prunes older archives
+            action_client.post(f"/nodes/{guest['node']}/vzdump",
+                               {"vmid": gid, "storage": bcfg["storage"], "mode": "snapshot", "compress": "zstd",
+                                "remove": 0})
+        except ProxmoxError as e:
+            return jsonify({"error": str(e)}), 502
+        backup_log.append(now)
+        alerts.send("Backup started", f"{guest['name']} ({gid}) to {bcfg['storage']}.", "info")
+        return jsonify({"ok": True})
+
     alerts.controllable = lambda gid: actions_on and gid not in protected
     telegram.handler = telegram_button
 
@@ -277,6 +320,8 @@ def create_app(cfg, history_path="history.db"):
                 settings.update(body)
             elif body.get("op") == "mute":
                 settings.mute(body.get("key"), max(0, min(int(body.get("minutes") or 0), 60 * 24 * 30)))
+            elif body.get("op") == "restore_tested":
+                settings.restore_tested()
             elif body.get("op") == "unmute":
                 settings.unmute(str(body.get("key")))
             else:
