@@ -206,6 +206,7 @@
   body.editing .app .appmeta { flex:1 1 calc(100% - 80px); }
   body.editing .app .mv { display:inline; } body.editing .wcard .mv { display:inline-block; }
   body.editing .app[draggable] { cursor:grab; }
+  #cfgtext { width:100%; box-sizing:border-box; min-height:260px; margin:10px 0; padding:12px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--text); font:12.5px ui-monospace,Consolas,monospace; }
   .overlay { position:fixed; inset:0; z-index:40; display:none; background:rgba(0,0,0,.65); padding:8vh 16px; overflow:auto; }
   .overlay.on { display:block; }
   .sheet { max-width:560px; margin:0 auto; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; }
@@ -335,6 +336,11 @@
 <div id="schwrap" style="display:none"><h2>Planned reboots</h2><div class="rows" id="sch"></div>
 <form class="rows" id="schform"><div class="r"><span><select name="guest"></select> <select name="day"><option value="-1">Every day</option><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select> <input type="time" name="time" value="04:30" required></span><button class="btn">Add</button></div></form></div>
 <div id="logwrap" style="display:none"><h2>Action log</h2><div class="rows" id="log"></div></div>
+<h2>Maintenance</h2><div class="rows" id="maint"></div>
+<div id="cfgwrap" style="display:none"><h2>Settings</h2>
+<div class="rows"><div class="r note">Apps, links, services, family, media and alert thresholds. Logins and tokens stay in the config file on the server. Saving restarts Purrmox.</div></div>
+<textarea id="cfgtext" spellcheck="false"></textarea>
+<div class="acts"><button class="btn" data-cfg="save">Save and restart</button><button class="btn" data-cfg="reset">Back to the config file</button><a class="btn" href="/api/config/backup">Download backup</a><label class="btn">Restore backup<input type="file" id="cfgfile" accept="application/json,.json" hidden></label></div></div>
 </section>
 <section class="pane" id="pane-alerts">
 <h2>Settings</h2>
@@ -527,7 +533,24 @@ function renderControl(c) {
   document.getElementById("sch").innerHTML = c.schedules.map(s => '<div class="r"><span>' + esc(name(s.guest)) + ' <span class="note">' + (s.day < 0 ? "every day" : DAYS[s.day]) + ' at ' + esc(s.time) + '</span></span><button class="btn" data-unschedule="' + s.id + '">Remove</button></div>').join("");
   box("log", c.log.map(a => '<div class="r"><span>' + esc(a.action) + ' <span class="note">' + esc(a.target) + '</span></span><span class="note">' + new Date(a.ts * 1000).toLocaleString() + ' · ' + esc(a.source) + ' · <b class="' + (a.ok ? "ok-t" : "bad-t") + '">' + (a.ok ? "ok" : "failed") + '</b>' + (a.detail ? " · " + esc(a.detail) : "") + '</span></div>'));
 }
+function renderMaintenance(m) {
+  const v = m.version;
+  const row = (a, b) => '<div class="r"><span>' + a + '</span><span>' + b + '</span></div>';
+  document.getElementById("maint").innerHTML = row("Version " + esc(v.current), !v.enabled ? '<span class="note">update check is off</span>' : v.newer ? '<b class="warn-t">' + esc(v.latest) + ' available</b>' + (m.upgrade ? ' <button class="btn" data-upgrade="1">Update Purrmox</button>' : "") : '<b class="ok-t">up to date</b>') +
+    row("Two-step sign-in", m.two_factor ? '<b class="ok-t">on</b>' : '<span class="note">off</span>') + (m.overridden ? row("Settings edited in the browser", '<span class="note">active</span>') : "");
+  document.getElementById("cfgwrap").style.display = m.editable ? "" : "none";
+  const box = document.getElementById("cfgtext");
+  if (!box.dataset.touched) box.value = m.text;
+}
+async function loadMaintenance() {
+  try { renderMaintenance(await (await fetch("/api/maintenance")).json()); } catch (e) {}
+}
+async function configCall(body) {
+  await post("/api/config", body); delete document.getElementById("cfgtext").dataset.touched;
+  toast("Saved, restarting..."); setTimeout(() => location.reload(), 6000);
+}
 async function loadControl() {
+  loadMaintenance();
   try { renderControl(await (await fetch("/api/control")).json()); if (JOB) await showJob(JOB); } catch (e) {}
 }
 function showOutput(title, text) {
@@ -1019,7 +1042,7 @@ document.getElementById("pane-backups").addEventListener("click", async e => {
   } catch (err) { toast(err.message); }
 });
 document.getElementById("pane-control").addEventListener("click", async e => {
-  const b = e.target.closest("button"); if (!b || b.closest("form")) return;
+  const b = e.target.closest("button"); if (!b || b.closest("form") || b.dataset.cfg || b.dataset.upgrade) return;
   const id = parseInt(b.dataset.id, 10), op = b.dataset.op;
   const guest = (CONTROL && CONTROL.guests.find(g => g.id === id)) || {};
   try {
@@ -1097,6 +1120,23 @@ document.getElementById("widgetwrap").addEventListener("click", e => {
 });
 setInterval(tickWall, 1000); setInterval(wallEvents, 30000);
 if (new URLSearchParams(location.search).has("wall")) setWall(true);
+document.getElementById("cfgtext").addEventListener("input", e => { e.target.dataset.touched = "1"; });
+document.getElementById("cfgfile").addEventListener("change", async e => {
+  const file = e.target.files[0]; if (!file) return;
+  try {
+    const backup = JSON.parse(await file.text());
+    if (confirm("Restore this backup? Current settings are replaced and Purrmox restarts.")) await configCall({ op: "restore", backup: backup });
+  } catch (err) { toast(err.message); }
+  e.target.value = "";
+});
+document.getElementById("pane-control").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-cfg], button[data-upgrade]"); if (!b) return;
+  try {
+    if (b.dataset.upgrade) { if (confirm("Update Purrmox to the newest version? It restarts; a failed update is rolled back.")) { await post("/api/upgrade", {}); toast("Update started"); } }
+    else if (b.dataset.cfg === "save" && confirm("Save these settings and restart Purrmox?")) await configCall({ op: "save", text: document.getElementById("cfgtext").value });
+    else if (b.dataset.cfg === "reset" && confirm("Drop the settings edited in the browser and restart?")) await configCall({ op: "reset" });
+  } catch (err) { toast(err.message); }
+});
 document.getElementById("mutes").addEventListener("click", e => { const b = e.target.closest("button[data-unmute]"); if (b) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted"); });
 document.getElementById("setForm").addEventListener("input", () => settingsDirty = true);
 document.getElementById("setForm").addEventListener("submit", e => { e.preventDefault(); setAlerts({ op: "save", quiet_start: sQs.value, quiet_end: sQe.value, summary_time: sSum.value, bundle: sBundle.checked }, "Saved"); });

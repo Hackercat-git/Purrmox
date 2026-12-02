@@ -10,6 +10,8 @@ is ever passed through a shell.
     restart CT UNIT           restart one of them (not in protected guests)
     update CT                 safety snapshot or backup, then apt upgrade, in the background (not in protected guests)
     job CT                    state and log of the last update
+    upgrade                   install a newer Purrmox from its main branch, with automatic roll back
+                              (only with "self_update": {"ct": 120, "repo": "owner/name"} in the settings)
 """
 import json
 import os
@@ -17,11 +19,14 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 
 CONFIG = "/etc/purrmox-helper.json"
 UNIT = re.compile(r"^(docker:)?[A-Za-z0-9][A-Za-z0-9@_.-]{0,80}$")
 CTID = re.compile(r"^[1-9]\d{2,8}$")
-ARGS = {"ping": 0, "units": 1, "logs": 2, "restart": 2, "update": 1, "job": 1}
+REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+VERSION = re.compile(r"""__version__\s*=\s*["']([0-9]+(?:\.[0-9]+)*)["']""")
+ARGS = {"upgrade": 0, "ping": 0, "units": 1, "logs": 2, "restart": 2, "update": 1, "job": 1}
 
 
 class Refused(Exception):
@@ -51,8 +56,15 @@ def run(argv, timeout=60):
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
 
+def fetch(url):
+    with urllib.request.urlopen(url, timeout=15) as r:
+        return r.read(20000).decode("utf-8", "replace")
+
+
 class Helper:
-    def __init__(self, cfg, runner=run, spawn=None):
+    def __init__(self, cfg, runner=run, spawn=None, download=fetch):
+        self.self_update = cfg.get("self_update") or {}
+        self.download = download
         self.protected = {int(x) for x in cfg.get("protected") or []}
         self.storage = cfg.get("backup_storage") or ""
         self.logdir = cfg.get("logdir") or "/var/log/purrmox-helper"
@@ -75,6 +87,8 @@ class Helper:
             return {"ok": True}
         if cmd == "job":
             return self.job(ct)
+        if cmd == "upgrade":
+            return self.start_upgrade()
         if cmd in ("restart", "update") and ct in self.protected:
             raise Refused("this guest is protected")
         self._running(ct)
@@ -99,6 +113,52 @@ class Helper:
         self._state(ct, "running", reset=True)
         self.spawn(ct)
         return {"ok": True}
+
+    def start_upgrade(self):
+        ct, repo = self.self_update.get("ct"), str(self.self_update.get("repo") or "")
+        if not isinstance(ct, int) or not REPO.match(repo):
+            raise Refused("upgrading Purrmox is not switched on")
+        if self.job(ct)["state"] == "running":
+            raise Refused("an update is already running")
+        found = VERSION.search(self.download(f"https://raw.githubusercontent.com/{repo}/main/purrmox/__init__.py"))
+        code, out = self._inside(ct, "/opt/purrmox/venv/bin/python", "-c", "import purrmox; print(purrmox.__version__)")
+        if not found or code != 0:
+            raise Refused("could not compare versions")
+        number = lambda v: tuple(int(x) for x in v.strip().split("."))
+        if number(found.group(1)) <= number(out.splitlines()[-1]):
+            raise Refused("there is no newer version on the main branch")
+        self._state(ct, "running", reset=True)
+        self.spawn(ct, "--upgrade")
+        return {"ok": True, "version": found.group(1)}
+
+    def upgrade(self, ct):
+        """The background part of ``upgrade``: keep a copy of the old installation and put it back on failure."""
+        url = f"https://github.com/{self.self_update['repo']}/archive/refs/heads/main.tar.gz"
+        venv = "/opt/purrmox/venv"
+
+        def step(title, *argv, timeout=600):
+            self._log(ct, "== " + title)
+            code, out = self._inside(ct, *argv, timeout=timeout)
+            self._log(ct, out[-3000:])
+            return code == 0
+
+        ok = False
+        try:
+            if (step("remove older copy", "rm", "-rf", venv + ".previous")
+                    and step("copy current installation", "cp", "-a", venv, venv + ".previous")):
+                ok = (step("install", venv + "/bin/pip", "install", "-q", "--force-reinstall", "--no-deps", url)
+                      and step("dependencies", venv + "/bin/pip", "install", "-q", url)
+                      and step("restart", "systemctl", "restart", "purrmox")
+                      and step("wait", "sleep", "20")
+                      and step("check", "systemctl", "is-active", "purrmox"))
+                if not ok:
+                    failed = venv + ".failed-" + time.strftime("%Y%m%d%H%M%S")
+                    step("roll back: set failed copy aside", "mv", venv, failed)
+                    step("roll back: restore", "cp", "-a", venv + ".previous", venv)
+                    step("roll back: restart", "systemctl", "restart", "purrmox")
+        except Exception as e:  # noqa: BLE001 - the job must always end with a state
+            self._log(ct, f"{e.__class__.__name__}: {e}")
+        self._state(ct, "ok" if ok else "failed")
 
     def units(self, ct):
         found = []
@@ -147,8 +207,8 @@ class Helper:
             data["log"] = ""
         return data
 
-    def _spawn(self, ct):
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--job", str(ct)], start_new_session=True,
+    def _spawn(self, ct, kind="--job"):
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), kind, str(ct)], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def update(self, ct):
@@ -181,8 +241,8 @@ class Helper:
 def main():
     with open(CONFIG) as f:
         helper = Helper(json.load(f))
-    if len(sys.argv) == 3 and sys.argv[1] == "--job":
-        helper.update(int(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--job", "--upgrade"):
+        (helper.update if sys.argv[1] == "--job" else helper.upgrade)(int(sys.argv[2]))
         return
     try:
         out = helper.handle(os.environ.get("SSH_ORIGINAL_COMMAND", ""))

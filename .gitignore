@@ -26,3 +26,5 @@ alert_settings.json
 schedules.json
 push_key.pem
 push_subs.json
+ui_config.yaml
+ui_config.yaml.bak

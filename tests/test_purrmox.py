@@ -352,6 +352,110 @@ class MonitoringTests(unittest.TestCase):
         self.assertFalse(s.trigger())
 
 
+class SecurityTests(unittest.TestCase):
+    def app(self, auth_extra=None, **extra):
+        from purrmox.app import create_app
+        from werkzeug.security import generate_password_hash
+        self.dir = tempfile.mkdtemp()
+        j = lambda n: os.path.join(self.dir, n)
+        cfg = {"proxmox": {"host": "h", "token_id": "a@pve!b", "token_secret": "topsecret"},
+               "apps_store": j("a.json"), "alert_settings_file": j("s.json"), "schedules_file": j("r.json"),
+               "ui_config_file": j("ui.yaml"),
+               "auth": {"username": "admin", "password_hash": generate_password_hash("adm"), "session_secret": "k",
+                        **(auth_extra or {})}}
+        cfg.update(extra)
+        self.cfg = cfg
+        app = create_app(cfg, history_path=":memory:")
+        app.purrmox.restart = lambda: None
+        return app
+
+    def signed_in(self, app):
+        c = app.test_client()
+        c.post("/login", data={"username": "admin", "password": "adm"})
+        return c
+
+    def test_totp_reference_value_and_login(self):
+        from purrmox import totp
+        secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"   # RFC 6238 test key
+        self.assertEqual(totp.code(secret, 59 // 30), "287082")
+        app = self.app({"totp_secret": secret})
+        c = app.test_client()
+        base = {"username": "admin", "password": "adm"}
+        self.assertEqual(c.post("/login", data=base).status_code, 401)
+        good = totp.code(secret, int(time.time() // 30))
+        self.assertEqual(c.post("/login", data={**base, "code": good}).status_code, 302)
+        self.assertEqual(c.get("/api/events").status_code, 200)
+        self.assertEqual(app.test_client().post("/login", data={**base, "code": good}).status_code, 401)
+        import base64
+        basic = {"Authorization": "Basic " + base64.b64encode(b"admin:adm").decode()}
+        self.assertEqual(app.test_client().get("/api/events", headers=basic).status_code, 401)
+
+    def test_lockout_alerts_once_per_real_address_and_tailscale_only_from_loopback(self):
+        app = self.app({"trusted_proxies": ["10.0.0.1"], "tailscale_users": ["me@x.nl"]})
+        seen = []
+        app.config["on_lockout"] = lambda ip, n: seen.append(ip)
+        c = app.test_client()
+        proxy = {"REMOTE_ADDR": "10.0.0.1"}
+        for _ in range(7):
+            c.post("/login", data={"username": "admin", "password": "no"}, environ_base=proxy,
+                   headers={"X-Forwarded-For": "6.6.6.6, 1.2.3.4"})
+        self.assertEqual(seen, ["1.2.3.4"])
+        self.assertEqual(c.get("/login", environ_base=proxy, headers={"X-Forwarded-For": "5.5.5.5"}).status_code, 200)
+        who = {"Tailscale-User-Login": "ME@x.nl"}
+        self.assertEqual(c.get("/api/events", headers=who, environ_base={"REMOTE_ADDR": "127.0.0.1"}).status_code, 200)
+        self.assertEqual(c.get("/api/events", headers=who, environ_base={"REMOTE_ADDR": "10.0.0.9"}).status_code, 401)
+
+    def test_editing_settings_is_limited_and_backup_has_no_secrets(self):
+        c = self.signed_in(self.app())
+        h = {"X-Purrmox": "1"}
+        for bad in ("auth: {}", "actions: {enabled: true}", "widgets: []", "apps: 3", "alerts: {x: [1]}", ": ["):
+            self.assertEqual(c.post("/api/config", json={"op": "save", "text": bad}, headers=h).status_code, 400, bad)
+        good = "links:\n- {label: A, url: 'https://a.lan'}\n"
+        self.assertEqual(c.post("/api/config", json={"op": "save", "text": good}, headers=h).status_code, 200)
+        backup = c.get("/api/config/backup").get_data(as_text=True)
+        self.assertNotIn("topsecret", backup)
+        self.assertNotIn("pbkdf2", backup.replace("scrypt", "pbkdf2"))
+        import json
+        data = json.loads(backup)
+        self.assertEqual(data["edited"], good)
+        data["data"]["schedules"] = "x"
+        self.assertEqual(c.post("/api/config", json={"op": "restore", "backup": data}, headers=h).status_code, 400)
+        again = self.cfg
+        from purrmox.app import create_app
+        links = create_app(again, history_path=":memory:").purrmox.build_status()["links"]
+        self.assertEqual(links[0]["label"], "A")
+
+    def test_upgrade_only_to_newer_version_and_rolls_back(self):
+        mod, _, _, _ = ControlTests().helper()
+        calls = []
+
+        def run(argv, timeout=60):
+            calls.append(argv)
+            if "is-active" in argv:
+                return 3, "failed"
+            return 0, "1.11.0"
+
+        cfg = {"logdir": tempfile.mkdtemp(), "self_update": {"ct": 120, "repo": "a/b"}}
+        old = mod.Helper(cfg, run, lambda *a: None, lambda url: '__version__ = "1.3.0"')
+        with self.assertRaisesRegex(mod.Refused, "no newer"):
+            old.handle("upgrade")
+        spawned = []
+        new = mod.Helper(cfg, run, lambda *a: spawned.append(a), lambda url: '__version__ = "2.0"')
+        self.assertEqual(new.handle("upgrade")["version"], "2.0")
+        self.assertEqual(spawned, [(120, "--upgrade")])
+        new.upgrade(120)
+        self.assertEqual(new.job(120)["state"], "failed")
+        self.assertTrue(any("mv" in c for c in calls))
+        with self.assertRaises(mod.Refused):
+            mod.Helper({}, run).handle("upgrade")
+
+    def test_version_check(self):
+        from purrmox.versioncheck import VersionCheck
+        v = VersionCheck({"check": True, "repo": "a/b"}, "1.9.0", lambda repo: "__version__ = '1.10.0'")
+        self.assertTrue(v.state()["newer"])
+        self.assertFalse(VersionCheck({"check": True, "repo": "bad repo"}, "1").state()["enabled"])
+
+
 class EaseTests(unittest.TestCase):
     def app(self, **extra):
         from purrmox.app import create_app

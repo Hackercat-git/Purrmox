@@ -11,6 +11,8 @@ import time
 from flask import Response, redirect, request, session
 from werkzeug.security import check_password_hash
 
+from purrmox import totp
+
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 OPEN_PATHS = {"/healthz", "/login", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png",
               "/apple-touch-icon.png"}
@@ -32,6 +34,7 @@ font-weight:600;cursor:pointer}.e{color:#f85149;font-size:14px}</style></head><b
 <form method="post" action="/login"><h1>Purrmox</h1>%(error)s
 <input name="username" placeholder="Username" autocomplete="username" autofocus required>
 <input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+%(code)s
 <input type="hidden" name="next" value="%(next)s"><button>Sign in</button></form></body></html>"""
 
 
@@ -73,19 +76,51 @@ def setup(app, cfg):
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_NAME="purrmox_session",
                       PERMANENT_SESSION_LIFETIME=SESSION_DAYS * 86400)
     fails = {}
+    secret = str(cfg["auth"].get("totp_secret") or "")
+    if secret:
+        totp.code(secret, 0)   # a broken secret must stop the start, not lock everybody out later
+    basic_ok = not secret or bool(cfg["auth"].get("basic_with_totp"))
+    proxies = {str(x) for x in cfg["auth"].get("trusted_proxies") or []}
+    tailnet = {str(x).lower() for x in cfg["auth"].get("tailscale_users") or []}
+    last_counter = [0]
     g = cfg["auth"].get("guest") or {}
     guest, guest_hash = g.get("username"), g.get("password_hash")
     if not (guest and guest_hash) or guest == user:
         guest = None
 
-    def throttled():
+    def client_ip():
         ip = request.remote_addr or "?"
+        if ip in proxies:
+            # the last entry is the one the trusted proxy added itself
+            ip = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()[:45] or ip
+        return ip
+
+    def throttled():
+        ip = client_ip()
         now = time.time()
         fails[ip] = [t for t in fails.get(ip, []) if now - t < WINDOW_SECONDS]
         return len(fails[ip]) >= MAX_FAILS
 
     def record_fail():
-        fails.setdefault(request.remote_addr or "?", []).append(time.time())
+        ip = client_ip()
+        fails.setdefault(ip, []).append(time.time())
+        notify = app.config.get("on_lockout")
+        if notify and len(fails[ip]) == MAX_FAILS:
+            notify(ip, MAX_FAILS)
+
+    def second_factor(given):
+        if not secret:
+            return True
+        counter = totp.match(secret, given)
+        if counter is None or counter <= last_counter[0]:   # every code works once
+            return False
+        last_counter[0] = counter
+        return True
+
+    def from_tailscale():
+        """Tailscale Serve on this machine names the signed-in user. Only trusted when it comes from loopback."""
+        return bool(tailnet and request.remote_addr in ("127.0.0.1", "::1")
+                    and request.headers.get("Tailscale-User-Login", "").lower() in tailnet)
 
     def valid(u, p):
         return bool(u is not None and p is not None and hmac.compare_digest(u.encode(), user.encode())
@@ -104,7 +139,10 @@ def setup(app, cfg):
 
     def render_login(error="", nxt="/", status=200):
         msg = f'<div class="e">{error}</div>' if error else ""
-        return Response(LOGIN_HTML % {"error": msg, "next": nxt.replace('"', "")}, status, mimetype="text/html")
+        field = ('<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code '
+                 '(admin)">') if secret else ""
+        return Response(LOGIN_HTML % {"error": msg, "next": nxt.replace('"', ""), "code": field}, status,
+                        mimetype="text/html")
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
@@ -113,9 +151,10 @@ def setup(app, cfg):
             return render_login(nxt=nxt)
         if throttled():
             return render_login("Too many attempts, try again later.", nxt, 429)
-        if valid(request.form.get("username"), request.form.get("password")):
+        if valid(request.form.get("username"), request.form.get("password")) and second_factor(request.form.get("code")):
             session.clear()
             session["u"] = user
+            session["f"] = bool(secret)
             session.permanent = True
             return redirect(nxt)
         if valid_guest(request.form.get("username"), request.form.get("password")):
@@ -124,7 +163,7 @@ def setup(app, cfg):
             session.permanent = True
             return redirect("/family")
         record_fail()
-        return render_login("Wrong username or password.", nxt, 401)
+        return render_login("Wrong username, password or code." if secret else "Wrong username or password.", nxt, 401)
 
     @app.route("/logout")
     def logout():
@@ -137,12 +176,15 @@ def setup(app, cfg):
             return None
         if throttled():
             return Response("Too many failed attempts. Try again later.", 429)
-        if session.get("u") == user:
+        # sessions from before the second factor was switched on have to sign in again
+        if session.get("u") == user and (not secret or session.get("f")):
+            return None
+        if from_tailscale():
             return None
         if guest and session.get("g") == guest:
             return guest_gate()
         a = request.authorization
-        if a and valid(a.username, a.password):
+        if a and basic_ok and valid(a.username, a.password):
             return None
         if a and valid_guest(a.username, a.password):
             return guest_gate()

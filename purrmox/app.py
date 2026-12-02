@@ -1,7 +1,9 @@
 """Flask application factory and command-line entry point for Purrmox."""
 import argparse
+import json
 import os
 import re
+import threading
 import time
 from types import SimpleNamespace
 
@@ -10,6 +12,7 @@ from flask import Flask, Response, jsonify, render_template, request
 from purrmox import __version__, auth
 from purrmox import assets
 from purrmox import qr
+from purrmox import uiconfig
 from purrmox import wol
 from purrmox import backups as backup_info
 from purrmox.alerts import Alerts
@@ -33,12 +36,16 @@ from purrmox.proxmox import ProxmoxClient, ProxmoxError
 from purrmox.push import SERVICE_WORKER, Push
 from purrmox.schedules import Schedules
 from purrmox.services import ServiceChecker
+from purrmox.versioncheck import VersionCheck
 
 VALID_ACTIONS = ("start", "shutdown", "reboot")
 
 
 def create_app(cfg, history_path="history.db"):
     """Build the Flask app and its background workers from a configuration dictionary."""
+    base_cfg = cfg
+    ui_file = cfg.get("ui_config_file", "ui_config.yaml")
+    cfg = uiconfig.apply(cfg, ui_file)
     px = cfg["proxmox"]
     client_args = dict(host=px["host"], port=px.get("port", 8006), verify_ssl=px.get("verify_ssl", False),
                        scheme=px.get("scheme", "https"), pin_sha256=px.get("pin_sha256"))
@@ -526,6 +533,103 @@ def create_app(cfg, history_path="history.db"):
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True})
 
+    versions = VersionCheck(cfg.get("update"), __version__)
+
+    def lockout(ip, count):
+        alerts.send("Failed sign-ins on Purrmox", f"{count} failed attempts from {ip}; that address is paused "
+                    "for five minutes.", "warn", critical=True)
+
+    app.config["on_lockout"] = lockout
+
+    def restart_soon():
+        # a failing exit makes systemd start the service again, which reads the new settings
+        threading.Timer(1.0, lambda: app.purrmox.restart()).start()
+
+    data_files = {"apps": apps.store_path, "alert_settings": cfg.get("alert_settings_file", "alert_settings.json"),
+                  "schedules": cfg.get("schedules_file", "schedules.json")}
+
+    @app.route("/api/maintenance")
+    def api_maintenance():
+        return jsonify({"version": versions.state(), "upgrade": bool(helper_on), "editable": auth.enabled(cfg),
+                        "text": uiconfig.current_text(cfg) if auth.enabled(cfg) else "",
+                        "overridden": uiconfig.read(ui_file) is not None,
+                        "two_factor": bool((cfg.get("auth") or {}).get("totp_secret"))})
+
+    @app.route("/api/config/backup")
+    def api_config_backup():
+        if not auth.enabled(cfg):
+            return jsonify({"error": "needs a login on Purrmox"}), 403
+        out = {"purrmox_backup": 1, "version": __version__, "edited": uiconfig.read(ui_file),
+               "config_without_secrets": uiconfig.redact(base_cfg), "data": {}}
+        for name, path in data_files.items():
+            try:
+                with open(path, encoding="utf-8") as f:
+                    out["data"][name] = json.load(f)
+            except (OSError, ValueError):
+                pass
+        return Response(json.dumps(out, indent=1, ensure_ascii=False), mimetype="application/json",
+                        headers={"Content-Disposition": "attachment; filename=purrmox-backup.json"})
+
+    @app.route("/api/config", methods=["POST"])
+    def api_config():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        if not auth.enabled(cfg):
+            return jsonify({"error": "needs a login on Purrmox"}), 403
+        if (request.content_length or 0) > 512 * 1024:
+            return jsonify({"error": "too large"}), 413
+        body = request.get_json(silent=True) or {}
+        op = body.get("op")
+        try:
+            if op == "save":
+                uiconfig.write(ui_file, str(body.get("text", "")))
+            elif op == "reset":
+                uiconfig.write(ui_file, None)
+            elif op == "restore":
+                restore(body.get("backup"))
+            else:
+                return jsonify({"error": "unknown operation"}), 400
+        except (ValueError, OSError) as e:
+            return jsonify({"error": str(e)}), 400
+        history.add_action("the dashboard", f"settings {op}", "Purrmox")
+        restart_soon()
+        return jsonify({"ok": True})
+
+    def restore(backup):
+        """Put the edited settings and data files from a downloaded backup back. Nothing is written if one is bad."""
+        if not isinstance(backup, dict) or backup.get("purrmox_backup") != 1 or not isinstance(backup.get("data"), dict):
+            raise ValueError("this is not a Purrmox backup")
+        shapes = {"apps": dict, "alert_settings": dict, "schedules": list}
+        found = {k: v for k, v in backup["data"].items() if k in shapes}
+        if any(not isinstance(v, shapes[k]) for k, v in found.items()):
+            raise ValueError("the backup is damaged")
+        edited = backup.get("edited")
+        if edited is not None:
+            uiconfig.parse(str(edited))
+        for name, value in found.items():
+            path = data_files[name]
+            if os.path.exists(path):
+                os.replace(path, path + ".bak")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(value, f, indent=1, ensure_ascii=False)
+        uiconfig.write(ui_file, None if edited is None else str(edited))
+
+    @app.route("/api/upgrade", methods=["POST"])
+    def api_upgrade():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        if not helper_on:
+            return jsonify({"error": "the host helper is not set up"}), 403
+        if not versions.state()["newer"]:
+            return jsonify({"error": "there is no newer version"}), 409
+        try:
+            out = helper.call("upgrade")
+        except HelperError as e:
+            history.add_action("the dashboard", "upgrade", "Purrmox", False, e)
+            return jsonify({"error": str(e)}), 502
+        history.add_action("the dashboard", "upgrade", "Purrmox", True, out.get("version", ""))
+        return jsonify(out)
+
     alerts.controllable = lambda gid: actions_on and gid not in protected
     telegram.handler = telegram_button
 
@@ -566,7 +670,7 @@ def create_app(cfg, history_path="history.db"):
             notifier.send("Purrmox started", "Monitoring is active.", "info")
 
     app.purrmox = SimpleNamespace(monitor=monitor, hosts=hosts, discovery=discovery, checker=checker, certs=certs,
-                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, schedules=schedules, media=media, push=push,
+                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, schedules=schedules, media=media, push=push, versions=versions, restart=lambda: os._exit(3),
                                   run_schedules=run_schedules, widgets=widgets, apps=apps,
                                   build_status=build_status, start_background=start_background)
     return app

@@ -149,3 +149,11 @@ telegram:
 # family: {apps: [Jellyfin, Seerr]}                 # or {groups: [Media]}
 # auth: {guest: {username: family, password_hash: "..."}}   # add under the existing auth section
 # push: {enabled: false, subject: "mailto:you@example.com"}
+
+# --- v1.11 ---
+# auth:                                   # add under the existing auth section
+#   totp_secret: "BASE32SECRET"
+#   trusted_proxies: ["192.168.1.2"]
+#   tailscale_users: ["you@example.com"]
+# update: {check: true, repo: "owner/Purrmox"}
+# ui_config_file: ui_config.yaml

@@ -240,3 +240,12 @@ python -m unittest discover -s tests -v
   reach nothing else.
 - Wall display (`?wall=1`), a QR code to open the dashboard on a phone, and optional web push
   (`push: {enabled: true}`, needs `pip install pywebpush` and a certificate the device trusts).
+
+## v1.11
+- Two-step sign-in with an authenticator app (`auth.totp_secret`). Password-only HTTP Basic is then refused.
+- `auth.trusted_proxies` makes the sign-in limiter see real client addresses behind a reverse proxy; five failed
+  attempts raise an alert.
+- `auth.tailscale_users`: sign-in through Tailscale Serve running on the same machine (loopback only).
+- Edit harmless settings in the browser, download and restore a backup (without secrets).
+- Optional check for a newer version (`update: {check: true, repo: "owner/name"}`) and one-click update through the
+  host helper, with roll back.
