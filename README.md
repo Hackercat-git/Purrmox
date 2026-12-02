@@ -10,6 +10,8 @@ services, backups and certificates, with optional Discord alerts.
 - **Automatic discovery** of guest IP addresses and open ports, with clickable links to web interfaces.
 - **Every machine in one console**: Windows, macOS and Linux machines outside Proxmox report CPU, RAM, disks,
   battery and uptime through a small agent, with the same history and alerts as your nodes.
+- **App launcher / home page**: grouped, clickable app tiles with live status, plus optional live statistics
+  (Jellyfin, Seerr, Sonarr, Radarr, Lidarr) via `apps:` and `widgets:` in the configuration.
 - **Service checks** over HTTP or TCP, with latency and clickable cards.
 - **History** of CPU and memory usage per node and guest (SQLite, configurable retention).
 - **Discord alerts** through a bot: stopped guests, offline nodes, unreachable services, high RAM or storage usage,
@@ -182,3 +184,10 @@ python -m unittest discover -s tests -v
 ## License
 
 [MIT](LICENSE) © Hackercat
+
+## v1.3
+- Zoekbalk en Bewerken-modus (apps toevoegen/verbergen in de UI, opgeslagen in `apps_store`).
+- Automatische import van NPM-proxyhosts (`npm_hosts_file`, bijv. via cron-export `scripts/purrmox-npm-sync.sh`).
+- Widgets: Transmission, Pi-hole, items met voortgangsbalk, actieknop (Jellyfin-scan).
+- Inlogpagina met sessiecookie (30 dagen); Basic auth blijft werken voor scripts.
+- PWA: manifest + iconen (toevoegen aan beginscherm), mobiele layout, schijf/RAM-overzicht per node/gast.

@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Homelab">
 <title>Purrmox</title>
 <style>
   :root {
@@ -60,6 +66,53 @@
   .svc { display:flex; align-items:center; justify-content:space-between; padding:13px 16px; }
   .ms { font-size:12.5px; color:var(--muted); }
   a.cardlink { color:inherit; text-decoration:none; } a.cardlink:hover .name { color:var(--accent); }
+  .appgrp { margin-bottom:6px; }
+  .apps { display:grid; grid-template-columns:repeat(auto-fill,minmax(168px,1fr)); gap:10px; }
+  a.app { display:flex; align-items:center; gap:11px; padding:11px 13px; background:var(--card); border:1px solid var(--line);
+          border-radius:12px; text-decoration:none; color:var(--text); box-shadow:var(--shadow); min-width:0; }
+  a.app:hover { border-color:var(--accent); }
+  a.app.down { border-color:rgba(248,81,73,.55); }
+  .appico { width:34px; height:34px; border-radius:9px; display:grid; place-items:center; font-size:17px; flex:none;
+            background:var(--card2); border:1px solid var(--line); }
+  .appname { font-weight:600; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .appdesc { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .appmeta { min-width:0; flex:1; }
+  .wgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px; }
+  .wcard { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:13px 15px; box-shadow:var(--shadow); }
+  .wcard .wt { display:flex; align-items:center; gap:8px; font-weight:650; font-size:14.5px; margin-bottom:8px; }
+  .wcard .wt a { color:inherit; text-decoration:none; } .wcard .wt a:hover { color:var(--accent); }
+  .wstats { display:flex; gap:14px; flex-wrap:wrap; }
+  .wstats div { min-width:56px; } .wstats b { display:block; font-size:21px; font-weight:650; }
+  .wstats span { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  .toolbar2 { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:2px 0 4px; }
+  .toolbar2 .search { max-width:none; flex:1 1 260px; }
+  .addform { display:none; gap:8px; flex-wrap:wrap; margin:10px 0 4px; padding:12px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  .addform input { padding:9px 11px; border-radius:9px; border:1px solid var(--line); background:var(--card2); color:var(--text); font-size:14px; min-width:0; }
+  .addform.on { display:flex; }
+  .app .del { display:none; margin-left:auto; border:0; background:transparent; color:var(--bad); font-size:18px; cursor:pointer; padding:0 4px; }
+  body.editing .app .del { display:inline; }
+  body.editing a.app { outline:1px dashed var(--line); }
+  .bk { font-size:10.5px; padding:1px 6px; border-radius:6px; border:1px solid var(--line); color:var(--muted); margin-left:6px; }
+  .bk.warn { color:var(--warn); border-color:var(--warn); } .bk.bad { color:var(--bad); border-color:var(--bad); }
+  .witems { margin-top:10px; display:grid; gap:7px; }
+  .witem { font-size:12.5px; } .witem .wtt { display:flex; justify-content:space-between; gap:8px; }
+  .witem .wtt span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .witem .wtt span:last-child { color:var(--muted); white-space:nowrap; }
+  .witem .bar { height:5px; margin-top:4px; }
+  .wact { margin-top:10px; display:flex; gap:8px; }
+  .reslist { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:8px 16px; background:var(--card); border:1px solid var(--line);
+             border-radius:14px; padding:14px 16px; box-shadow:var(--shadow); max-height:360px; overflow:auto; }
+  .res { font-size:12.5px; } .res .rt { display:flex; justify-content:space-between; margin-bottom:3px; }
+  .res.hot .rt b { color:var(--warn); } .res.crit .rt b { color:var(--bad); }
+  @media (max-width:640px) {
+    body { padding:16px 12px 40px; }
+    .apps { grid-template-columns:repeat(2,1fr); gap:8px; }
+    a.app { padding:12px 11px; min-height:56px; }
+    .btn, .chip, select, .search { min-height:42px; font-size:15px; }
+    .tiles { grid-template-columns:repeat(2,1fr); } .tile .v { font-size:22px; }
+    .wgrid, .reslist { grid-template-columns:1fr; }
+    header { margin-bottom:14px; }
+  }
   .bm { display:flex; flex-wrap:wrap; gap:8px; }
   .bm a { text-decoration:none; color:var(--text); background:var(--card); border:1px solid var(--line); padding:8px 14px;
           border-radius:10px; font-size:13.5px; }
@@ -121,17 +174,37 @@
   <div class="right">
     <span class="pill"><span class="dot" id="conn"></span><span id="connText">Connecting...</span></span>
     <span class="pill" id="alertPill">Alerts: <b id="alertText">-</b></span>
+    <span class="pill" id="appsPill">Apps <b id="appsOn">-</b></span>
     <span class="pill">Updated <b id="updated">-</b></span>
     <a class="btn" href="/api/export.md" title="Inventory as Markdown">Export MD</a>
     <a class="btn" href="/api/export.json" title="Inventory as JSON">Export JSON</a>
     <button class="btn" id="theme">Theme</button>
+    <a class="btn" id="logout" href="/logout" style="display:none">Uitloggen</a>
   </div>
 </header>
 
 <div id="err" class="err"></div>
+<div class="toolbar2">
+  <input class="search" id="appq" placeholder="Zoek app... (Enter opent de eerste)" autocomplete="off">
+  <button class="btn" id="editBtn">Bewerken</button>
+</div>
+<form class="addform" id="addForm">
+  <input id="aGroup" list="groupList" placeholder="Groep" required><datalist id="groupList"></datalist>
+  <input id="aName" placeholder="Naam" required>
+  <input id="aLink" placeholder="https://..." required style="flex:1 1 200px">
+  <input id="aIcon" placeholder="Icoon (emoji)" style="width:110px">
+  <button class="btn" type="submit">Toevoegen</button>
+  <button class="btn" type="button" id="restoreBtn" title="Verborgen apps terugzetten">Herstel verborgen</button>
+</form>
+<div id="appwrap" style="display:none"><div id="apps"></div></div>
+<div id="widgetwrap" style="display:none"><h2>Live</h2><div id="widgets" class="wgrid"></div></div>
+
+<h2>Proxmox</h2>
 <div class="tiles" id="tiles"></div>
 
 <div id="bmwrap" style="display:none"><h2>Bookmarks</h2><div class="bm" id="bm"></div></div>
+
+<div id="reswrap" style="display:none"><h2>Opslag en geheugen</h2><div class="reslist" id="res"></div></div>
 
 <h2>Nodes</h2>
 <div id="nodes" class="grid"></div>
@@ -223,6 +296,68 @@ function renderTiles(d) {
     html += tile("Outdated backups", '<span class="' + (old ? "warn-t" : "ok-t") + '">' + old + '</span>', "/ " + d.guests.length);
   }
   document.getElementById("tiles").innerHTML = html;
+}
+
+let appQuery = "", editing = false;
+function bkBadge(d, gid) {
+  if (!gid || !d.backups_available) return "";
+  const g = d.guests.find(x => x.id === gid);
+  if (!g) return "";
+  if (!g.backup) return '<span class="bk bad">geen back-up</span>';
+  const h = (d.now - g.backup.last) / 3600;
+  return '<span class="bk ' + (h > d.backup_hours ? "warn" : "") + '" title="Laatste back-up">back-up ' + age(h) + '</span>';
+}
+
+function renderApps(d) {
+  const groups = d.apps || [];
+  const q = appQuery.trim().toLowerCase();
+  let on = 0, total = 0;
+  groups.forEach(g => g.items.forEach(i => { if (i.ok != null) { total++; if (i.ok) on++; } }));
+  const pill = document.getElementById("appsPill");
+  document.getElementById("appsOn").textContent = total ? on + " / " + total : "-";
+  pill.querySelector("b").className = total && on === total ? "ok-t" : "bad-t";
+  document.getElementById("groupList").innerHTML = groups.map(g => '<option value="' + esc(g.group) + '">').join("");
+  document.getElementById("appwrap").style.display = groups.length ? "block" : "none";
+  document.getElementById("apps").innerHTML = groups.map(g => {
+    const items = g.items.filter(i => !q || (i.name + " " + i.desc + " " + g.group).toLowerCase().includes(q));
+    if (!items.length) return "";
+    return '<div class="appgrp"><h2>' + esc(g.group) + '</h2><div class="apps">' + items.map(i => {
+      const down = i.ok === false;
+      const inner = '<span class="appico">' + (i.icon ? esc(i.icon) : esc(i.name.slice(0, 1).toUpperCase())) + '</span><span class="appmeta"><div class="appname">' + esc(i.name) +
+        '</div><div class="appdesc">' + esc(i.desc || (down ? "offline" : i.ms != null ? i.ms + " ms" : "")) + bkBadge(d, i.guest) + '</div></span>' +
+        (i.ok == null ? "" : '<span class="dot ' + (i.ok ? "ok" : "") + '"></span>') +
+        '<button class="del" data-id="' + esc(i.id) + '" title="Verwijderen">&times;</button>';
+      return i.link ? '<a class="app' + (down ? " down" : "") + '" target="_blank" rel="noopener" href="' + esc(i.link) + '">' + inner + '</a>'
+                    : '<div class="app' + (down ? " down" : "") + '">' + inner + '</div>';
+    }).join("") + '</div></div>';
+  }).join("") || '<div class="empty">Geen apps gevonden.</div>';
+}
+
+function renderWidgets(d) {
+  const ws = d.widgets || [];
+  document.getElementById("widgetwrap").style.display = ws.length ? "block" : "none";
+  document.getElementById("widgets").innerHTML = ws.map(w => {
+    const title = w.link ? '<a target="_blank" rel="noopener" href="' + esc(w.link) + '">' + esc(w.name) + '</a>' : esc(w.name);
+    const body = w.ok ? '<div class="wstats">' + w.stats.map(s => '<div><b>' + esc(s.value) + '</b><span>' + esc(s.label) + '</span></div>').join("") + '</div>' +
+        (w.items && w.items.length ? '<div class="witems">' + w.items.map(it => '<div class="witem"><div class="wtt"><span>' + esc(it.title) + '</span><span>' + esc(it.sub) +
+          (it.pct != null ? " " + it.pct + "%" : "") + '</span></div>' + (it.pct != null ? '<div class="bar"><span style="width:' + it.pct + '%"></span></div>' : "") + '</div>').join("") + '</div>' : "") +
+        ((w.actions || []).length ? '<div class="wact">' + w.actions.map(a => '<button class="btn" data-w="' + esc(w.name) + '" data-a="' + esc(a.id) + '">' + esc(a.label) + '</button>').join("") + '</div>' : "")
+      : '<div class="empty" style="padding:4px 0">niet bereikbaar</div>';
+    return '<div class="wcard"><div class="wt"><span class="dot ' + (w.ok ? "ok" : "") + '"></span>' + title + '</div>' + body + '</div>';
+  }).join("");
+}
+
+function renderResources(d) {
+  const rows = d.guests.filter(g => g.running && g.disk_total).map(g => ({ n: g.name, id: g.id, dp: Math.round(g.disk_used / g.disk_total * 100), mp: g.mem_total ? Math.round(g.mem_used / g.mem_total * 100) : 0 }));
+  rows.sort((a, b) => b.dp - a.dp);
+  const nodeRows = d.nodes.filter(n => n.disk_total).map(n => ({ n: "Node " + n.name + " (opslag)", id: "", dp: Math.round(n.disk_used / n.disk_total * 100), mp: Math.round(n.mem_used / n.mem_total * 100) }));
+  const all = nodeRows.concat(rows);
+  document.getElementById("reswrap").style.display = all.length ? "block" : "none";
+  document.getElementById("res").innerHTML = all.map(r => {
+    const c = r.dp >= 95 ? "crit" : r.dp >= 85 ? "hot" : "";
+    return '<div class="res ' + c + '"><div class="rt"><span>' + esc(r.n) + (r.id ? ' <span class="note">' + r.id + '</span>' : "") + '</span><b>' + r.dp + '%</b></div>' +
+      '<div class="bar"><span class="' + cls(r.dp) + '" style="width:' + r.dp + '%"></span></div><div class="note" style="margin:3px 0 0">RAM ' + r.mp + '%</div></div>';
+  }).join("");
 }
 
 function renderBookmarks(d) {
@@ -373,7 +508,7 @@ function renderGuests(d) {
 
 function render() {
   if (!DATA) return;
-  renderTiles(DATA); renderBookmarks(DATA); renderNodes(DATA); renderHosts(DATA); renderServices(DATA); renderCerts(DATA); renderChips(DATA); renderGuests(DATA);
+  renderTiles(DATA); renderApps(DATA); renderWidgets(DATA); renderResources(DATA); renderBookmarks(DATA); renderNodes(DATA); renderHosts(DATA); renderServices(DATA); renderCerts(DATA); renderChips(DATA); renderGuests(DATA);
 }
 
 async function load() {
@@ -386,6 +521,7 @@ async function load() {
     err.textContent = DATA.error || "";
     conn.className = "dot" + (DATA.error ? "" : DATA.loading ? " warn" : " ok");
     ct.textContent = DATA.error ? "Problem" : DATA.loading ? "Loading..." : "Connected";
+    document.getElementById("logout").style.display = DATA.auth ? "inline-block" : "none";
     document.getElementById("alertText").textContent = DATA.alerts_on ? "on (Discord)" : "off";
     document.getElementById("updated").textContent = DATA.updated;
     render();
@@ -394,6 +530,40 @@ async function load() {
     conn.className = "dot"; ct.textContent = "Offline";
   }
 }
+
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Purrmox": "1" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "mislukt");
+  return j;
+}
+document.getElementById("appq").addEventListener("input", e => { appQuery = e.target.value; if (DATA) renderApps(DATA); });
+document.getElementById("appq").addEventListener("keydown", e => {
+  if (e.key === "Enter") { const a = document.querySelector("#apps a.app"); if (a) window.open(a.href, "_blank", "noopener"); }
+});
+document.getElementById("editBtn").addEventListener("click", () => {
+  editing = !editing; document.body.classList.toggle("editing", editing);
+  document.getElementById("addForm").classList.toggle("on", editing);
+  document.getElementById("editBtn").textContent = editing ? "Klaar" : "Bewerken";
+});
+document.getElementById("addForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    await post("/api/apps", { op: "add", group: aGroup.value, name: aName.value, link: aLink.value, icon: aIcon.value });
+    e.target.reset(); toast("App toegevoegd"); load();
+  } catch (err) { toast(err.message); }
+});
+document.getElementById("restoreBtn").addEventListener("click", async () => { try { await post("/api/apps", { op: "restore" }); toast("Verborgen apps teruggezet"); load(); } catch (err) { toast(err.message); } });
+document.getElementById("apps").addEventListener("click", async e => {
+  const b = e.target.closest(".del"); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  try { await post("/api/apps", { op: "remove", id: b.dataset.id }); load(); } catch (err) { toast(err.message); }
+});
+document.getElementById("widgets").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  try { await post("/api/widget-action", { widget: b.dataset.w, action: b.dataset.a }); toast("Gestart: " + b.textContent); } catch (err) { toast(err.message); }
+});
 
 document.getElementById("q").addEventListener("input", e => { query = e.target.value; if (DATA) renderGuests(DATA); });
 document.getElementById("tagSel").addEventListener("change", e => { tagFilter = e.target.value; if (DATA) renderGuests(DATA); });

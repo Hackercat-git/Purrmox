@@ -8,13 +8,16 @@ from types import SimpleNamespace
 from flask import Flask, Response, jsonify, render_template, request
 
 from purrmox import __version__, auth
+from purrmox import assets
 from purrmox.alerts import Alerts
+from purrmox.apps import Apps
 from purrmox.certs import CertChecker
 from purrmox.config import DEFAULT_PATH, load_config
 from purrmox.discovery import Discovery
 from purrmox.exporter import to_markdown
 from purrmox.history import History
 from purrmox.hosts import HostPoller
+from purrmox.integrations import Widgets
 from purrmox.links import safe_url
 from purrmox.monitor import Monitor
 from purrmox.notifier import Discord, Telegram, MultiNotifier
@@ -28,7 +31,7 @@ def create_app(cfg, history_path="history.db"):
     """Build the Flask app and its background workers from a configuration dictionary."""
     px = cfg["proxmox"]
     client_args = dict(host=px["host"], port=px.get("port", 8006), verify_ssl=px.get("verify_ssl", False),
-                       scheme=px.get("scheme", "https"))
+                       scheme=px.get("scheme", "https"), pin_sha256=px.get("pin_sha256"))
     client = ProxmoxClient(token_id=px["token_id"], token_secret=px["token_secret"],
                            timeout=px.get("timeout", 5), **client_args)
 
@@ -43,6 +46,9 @@ def create_app(cfg, history_path="history.db"):
 
     discovery = Discovery(client, cfg)
     checker = ServiceChecker(cfg.get("services"))
+
+    apps = Apps(cfg)
+    widgets = Widgets(cfg.get("widgets"), interval=cfg.get("widget_seconds", 60))
     certs = CertChecker(cfg.get("cert_checks"))
     history = History(path=history_path, retention_days=(cfg.get("history") or {}).get("retention_days", 7))
     discord = Discord(cfg.get("discord"))
@@ -81,8 +87,11 @@ def create_app(cfg, history_path="history.db"):
         data["backups_available"] = backups is not None
         data["hosts"] = hosts.get()
         data["services"] = checker.get()
+        data["apps"] = apps.get()
+        data["widgets"] = widgets.get()
         data["certs"] = certs.get()
         data["links"] = bookmarks
+        data["auth"] = auth.enabled(cfg)
         data["actions"] = allowed_actions if actions_on else []
         data["alerts_on"] = notifier.enabled
         data["backup_hours"] = alerts.backup_hours
@@ -124,6 +133,59 @@ def create_app(cfg, history_path="history.db"):
         return Response(to_markdown(build_status()), mimetype="text/markdown",
                         headers={"Content-Disposition": "attachment; filename=homelab.md"})
 
+    def _csrf_ok():
+        return request.headers.get("X-Purrmox") == "1"
+
+    @app.route("/api/apps", methods=["POST"])
+    def api_apps():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        body = request.get_json(silent=True) or {}
+        op = body.get("op")
+        try:
+            if op == "add":
+                apps.add(body.get("group"), body.get("name"), body.get("link"), body.get("icon", ""), body.get("desc", ""))
+            elif op == "remove" and isinstance(body.get("id"), str):
+                apps.remove(body["id"])
+            elif op == "restore":
+                apps.restore_hidden()
+            else:
+                return jsonify({"error": "unknown operation"}), 400
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify({"ok": True})
+
+    @app.route("/api/widget-action", methods=["POST"])
+    def widget_action():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        body = request.get_json(silent=True) or {}
+        try:
+            done = widgets.run_action(str(body.get("widget")), str(body.get("action")))
+        except Exception as e:  # noqa: BLE001 - report any upstream failure to the UI
+            return jsonify({"error": f"action failed: {e.__class__.__name__}"}), 502
+        return (jsonify({"ok": True}) if done else (jsonify({"error": "unknown action"}), 404))
+
+    @app.route("/manifest.webmanifest")
+    def manifest():
+        return Response(__import__("json").dumps(assets.MANIFEST), mimetype="application/manifest+json")
+
+    @app.route("/icon.svg")
+    def icon_svg():
+        return Response(assets.ICON_SVG, mimetype="image/svg+xml")
+
+    @app.route("/icon-192.png")
+    def icon_192():
+        return Response(assets.icon_png(192), mimetype="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.route("/icon-512.png")
+    def icon_512():
+        return Response(assets.icon_png(512), mimetype="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.route("/apple-touch-icon.png")
+    def apple_icon():
+        return Response(assets.icon_png(180), mimetype="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
     @app.route("/api/action", methods=["POST"])
     def action():
         if not actions_on:
@@ -159,6 +221,8 @@ def create_app(cfg, history_path="history.db"):
         """Start all background workers (discovery, checks, notifications, monitoring)."""
         discovery.start()
         checker.start()
+        apps.start()
+        widgets.start()
         hosts.start()
         certs.start()
         notifier.start()
@@ -169,7 +233,7 @@ def create_app(cfg, history_path="history.db"):
             notifier.send("Purrmox started", "Monitoring is active.", "info")
 
     app.purrmox = SimpleNamespace(monitor=monitor, hosts=hosts, discovery=discovery, checker=checker, certs=certs,
-                                  history=history, notifier=notifier, alerts=alerts,
+                                  history=history, notifier=notifier, alerts=alerts, widgets=widgets, apps=apps,
                                   build_status=build_status, start_background=start_background)
     return app
 

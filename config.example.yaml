@@ -6,6 +6,10 @@ proxmox:
   token_id: "purrmox@pve!dash"     # user@realm!tokenname (read-only: PVEAuditor role)
   token_secret: "REPLACE-WITH-THE-TOKEN-SECRET"
   verify_ssl: false                # set to true if Proxmox has a valid certificate
+  # Safer than verify_ssl: false for a self-signed certificate: only accept this exact certificate.
+  # Get the fingerprint with:
+  #   openssl s_client -connect pve.example.lan:8006 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+  # pin_sha256: "AA:BB:CC:...:ZZ"
   timeout: 5
 
 listen:
@@ -98,3 +102,22 @@ telegram:
   enabled: false
   bot_token: "YOUR-BOT-TOKEN"
   chat_id: "YOUR-CHAT-ID"
+
+# App launcher (the home page): groups of apps with a link and an optional health check (`check` = URL, or `tcp`).
+# apps:
+#   - group: "Media"
+#     items:
+#       - {name: "Jellyfin", link: "https://jellyfin.example.lan", check: "http://192.168.1.10:8096", desc: "Films", icon: "🎬"}
+
+# Live statistics (types: jellyfin, seerr, sonarr, radarr, lidarr). Keys come from environment variables
+# (purrmox.env), never from this file.
+# widgets:
+#   - {name: "Jellyfin", type: jellyfin, url: "http://192.168.1.10:8096", link: "https://jellyfin.example.lan", key_env: "JELLYFIN_KEY"}
+# widget_seconds: 60
+
+# --- v1.3 ---
+# apps_store: apps_extra.json        # apps toegevoegd/verborgen via de web-UI (Bewerken-knop)
+# npm_hosts_file: /var/lib/purrmox/npm_hosts.json   # export van NPM-hosts; verschijnen automatisch in groep "Automatisch (proxy)"
+# Per app-item: guest: 102           # Proxmox-gast-id, toont back-upbadge
+# Extra widget-types: transmission (user + key_env wachtwoord), pihole (key_env = webwachtwoord)
+# Widgets met key_env zonder gevulde omgevingsvariabele blijven verborgen.
