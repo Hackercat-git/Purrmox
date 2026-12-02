@@ -227,3 +227,8 @@ python -m unittest discover -s tests -v
   the storage cannot snapshot), Wake-on-LAN, planned reboots and an action log.
 - Logs, restarts and updates need `install/purrmox-host-helper.py` on the Proxmox host, used through an SSH key whose
   forced command only accepts the fixed requests documented in that file. Protected guests cannot be changed.
+
+## v1.9
+- Media tab, filled from the jellyfin, seerr and sonarr widgets: now watching, requests to approve or decline,
+  recently added with posters, upcoming episodes, long unwatched films, duplicates and missing subtitles.
+- Nothing on the Media tab deletes files.

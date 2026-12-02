@@ -23,6 +23,7 @@ from purrmox.hosthelper import HelperError, HostHelper
 from purrmox.hosts import HostPoller
 from purrmox.integrations import Widgets
 from purrmox.links import safe_url
+from purrmox.media import Media
 from purrmox.monitor import Monitor
 from purrmox.monitoring import SpeedTest
 from purrmox.notifier import Discord, Telegram, MultiNotifier
@@ -423,6 +424,39 @@ def create_app(cfg, history_path="history.db"):
 
     monitor.hooks.append(run_schedules)
 
+    media = Media(widgets, cfg.get("media"))
+
+    @app.route("/api/media")
+    def api_media():
+        out = media.overview()
+        out.update(can_approve=auth.enabled(cfg), now_ts=int(time.time()))
+        return jsonify(out)
+
+    @app.route("/api/poster/<item>")
+    def api_poster(item):
+        found = media.poster(item)
+        if not found:
+            return Response(status=404)
+        return Response(found[0], mimetype=found[1], headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.route("/api/media/request", methods=["POST"])
+    def api_media_request():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        if not auth.enabled(cfg):
+            return jsonify({"error": "approving needs a login on Purrmox"}), 403
+        body = request.get_json(silent=True) or {}
+        title = str(body.get("title"))[:100]
+        try:
+            media.decide(body.get("id"), body.get("op"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "invalid request"}), 400
+        except Exception as e:  # noqa: BLE001 - report any upstream failure to the UI
+            history.add_action("the dashboard", f"request {body.get('op')}", title, False, e.__class__.__name__)
+            return jsonify({"error": f"Seerr refused: {e.__class__.__name__}"}), 502
+        history.add_action("the dashboard", f"request {body.get('op')}", title)
+        return jsonify({"ok": True})
+
     alerts.controllable = lambda gid: actions_on and gid not in protected
     telegram.handler = telegram_button
 
@@ -463,7 +497,7 @@ def create_app(cfg, history_path="history.db"):
             notifier.send("Purrmox started", "Monitoring is active.", "info")
 
     app.purrmox = SimpleNamespace(monitor=monitor, hosts=hosts, discovery=discovery, checker=checker, certs=certs,
-                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, schedules=schedules,
+                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, schedules=schedules, media=media,
                                   run_schedules=run_schedules, widgets=widgets, apps=apps,
                                   build_status=build_status, start_background=start_background)
     return app
