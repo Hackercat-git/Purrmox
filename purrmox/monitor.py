@@ -3,11 +3,13 @@ import copy
 import threading
 import time
 
+from purrmox.monitoring import NetRates, load_facts, physical_disks, storages
 from purrmox.proxmox import ProxmoxError, failed_backups, list_backups, summarize
 
 
 class Monitor:
-    def __init__(self, client, discovery, checker, certs, history, alerts, poll_seconds=30, hosts=None, apps=None):
+    def __init__(self, client, discovery, checker, certs, history, alerts, poll_seconds=30, hosts=None, apps=None,
+                 facts_file=None):
         self.client, self.discovery, self.checker = client, discovery, checker
         self.certs, self.history, self.alerts = certs, history, alerts
         self.poll_seconds = poll_seconds
@@ -19,6 +21,12 @@ class Monitor:
         self.backups = None
         self._backup_ts = 0
         self.forecasts = {}
+        self.facts_file = facts_file
+        self.facts = load_facts(None)
+        self.net = NetRates()
+        self.storages = []
+        self.disks = None
+        self._disk_ts = 0
         self._lock = threading.Lock()
 
     def start(self):
@@ -44,6 +52,11 @@ class Monitor:
         failures = None
         if summary:
             self.discovery.update_resources(summary)
+            self.net.apply(summary, resources)
+            self.storages = storages(resources)
+            if time.time() - self._disk_ts > 3600:
+                self.disks = physical_disks(self.client, [n["name"] for n in summary["nodes"] if n["online"]])
+                self._disk_ts = time.time()
             self.history.record(summary)
             self.history.record_disk(summary)
             self.forecasts = {n["name"]: self.history.disk_forecast(n["name"]) for n in summary["nodes"]}
@@ -54,11 +67,14 @@ class Monitor:
         with self._lock:
             self.summary, self.error, self.updated = summary, error, time.time()
         apps = self.apps.status() if self.apps else []
+        self.history.record_apps(apps)
+        self.facts = load_facts(self.facts_file)
         self.alerts.begin()
         self.alerts.evaluate(summary, error, self.checker.get(), self.backups, self.certs.get())
         self.alerts.evaluate_apps(apps, summary)
         self.alerts.evaluate_tasks(failures)
         self.alerts.evaluate_forecast(self.forecasts)
+        self.alerts.evaluate_hardware(self.disks, self.facts["temps"])
         if self.hosts:
             hosts = self.hosts.get()
             self.history.record_hosts(hosts)

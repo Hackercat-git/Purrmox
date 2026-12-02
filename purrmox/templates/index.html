@@ -120,6 +120,15 @@
   .event .dot { margin-top:5px; } .event .dot.info { background:var(--accent); }
   .event .when { margin-left:auto; color:var(--muted); font-size:12px; white-space:nowrap; }
   .event .msg { color:var(--muted); font-size:12.5px; white-space:pre-line; }
+  a.app, div.app { position:relative; }
+  .upbar { position:absolute; left:10px; right:10px; bottom:3px; display:flex; gap:1px; height:3px; }
+  .upbar i { flex:1; border-radius:1px; background:var(--track); }
+  .upbar i.g { background:var(--ok); } .upbar i.y { background:var(--warn); } .upbar i.r { background:var(--bad); }
+  .chart { width:230px; height:54px; display:block; }
+  .rows { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:6px 16px; box-shadow:var(--shadow); }
+  .rows .r { display:flex; flex-wrap:wrap; gap:6px 14px; justify-content:space-between; align-items:center; padding:9px 0; border-bottom:1px solid var(--line); font-size:13.5px; }
+  .rows .r:last-child { border-bottom:0; }
+  .rows .bar { flex:1 1 140px; max-width:340px; }
   @media (max-width:640px) {
     .tab { flex:1; padding:11px 6px; }
     .right a[href^="/api/export"] { display:none; }
@@ -227,6 +236,12 @@
 <div id="bmwrap" style="display:none"><h2>Bookmarks</h2><div class="bm" id="bm"></div></div>
 
 <div id="reswrap" style="display:none"><h2>Storage and memory</h2><div class="reslist" id="res"></div></div>
+
+<div id="storwrap" style="display:none"><h2>Storages</h2><div class="rows" id="stor"></div></div>
+<div id="smartwrap" style="display:none"><h2>Physical disks</h2><div class="rows" id="smart"></div></div>
+<div id="netwrap" style="display:none"><h2>Network traffic (busiest)</h2><div class="rows" id="net"></div></div>
+<div id="updwrap" style="display:none"><h2>Pending updates</h2><div class="rows" id="upd"></div></div>
+<div id="speedwrap" style="display:none"><h2>Internet speed</h2><div class="rows" id="speed"></div></div>
 
 <h2>Nodes</h2>
 <div id="nodes" class="grid"></div>
@@ -378,6 +393,7 @@ function openMenu(button, itemId) {
     const g = DATA.guests.find(x => x.id === i.guest);
     html += DATA.actions.filter(a => a === "start" ? !g.running : g.running).map(a => btn('data-act="' + a + '" data-id="' + g.id + '" data-name="' + esc(g.name) + '"', ACTION_NAMES[a])).join("");
   }
+  html += btn('data-history="' + esc(i.id) + '" data-name="' + esc(i.name) + '"', "Uptime and response");
   const active = muteKeys(i).filter(k => k in mutes);
   if (active.length) html += active.map(k => btn('data-unmute="' + esc(k) + '"', k.startsWith("guest:") ? "End maintenance" : "Unmute app")).join("");
   else {
@@ -443,7 +459,7 @@ function renderApps(d) {
         '<button class="ibtn star' + (i.fav ? " is" : "") + '" data-fav="' + esc(i.id) + '" data-on="' + (i.fav ? 1 : 0) + '" title="Favorite">' + (i.fav ? "&#9733;" : "&#9734;") + '</button>' +
         (isMuted(d, i) ? '<span title="Alerts muted">&#128277;</span>' : "") +
         '<button class="ibtn more" data-item="' + esc(i.id) + '" title="Actions and mute">&#8943;</button>' +
-        '<button class="del" data-id="' + esc(i.id) + '" title="Remove">&times;</button>';
+        '<button class="del" data-id="' + esc(i.id) + '" title="Remove">&times;</button>' + upbar((d.uptime || {})[i.id]);
       return i.link ? '<a class="app' + (down ? " down" : "") + '" target="_blank" rel="noopener" href="' + esc(i.link) + '">' + inner + '</a>'
                     : '<div class="app' + (down ? " down" : "") + '">' + inner + '</div>';
     }).join("") + '</div></div>';
@@ -477,6 +493,43 @@ function renderResources(d) {
   }).join("");
 }
 
+function size(b) { return b >= 1e12 ? (b / 1e12).toFixed(2) + " TB" : (b / 1e9).toFixed(0) + " GB"; }
+function rate(b) { return b >= 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : (b / 1e3).toFixed(0) + " kB/s"; }
+function upbar(u) {
+  if (!u) return "";
+  return '<span class="upbar" title="Uptime 7 days ' + u.d7 + '%, 30 days ' + u.d30 + '%">' + u.days.map(p => '<i class="' + (p == null ? "" : p >= 99.5 ? "g" : p >= 95 ? "y" : "r") + '"></i>').join("") + '</span>';
+}
+function line(values, color) {
+  const max = Math.max(1, ...values), n = Math.max(1, values.length - 1);
+  return '<polyline fill="none" stroke="' + color + '" stroke-width="1.5" points="' + values.map((v, k) => (k / n * 230).toFixed(1) + "," + (52 - v / max * 48).toFixed(1)).join(" ") + '"/>';
+}
+function box(id, rows) {
+  document.getElementById(id + "wrap").style.display = rows.length ? "block" : "none";
+  document.getElementById(id).innerHTML = rows.join("");
+}
+function renderMonitoring(d) {
+  box("stor", (d.storages || []).map(s => { const p = pct(s.used, s.total); return '<div class="r"><span>' + esc(s.name) + ' <span class="note">' + esc(s.node) + '</span></span><div class="bar"><span class="' + cls(p) + '" style="width:' + p + '%"></span></div><span>' + (s.online ? size(s.used) + " / " + size(s.total) + " (" + p + "%)" : '<span class="bad-t">offline</span>') + '</span></div>'; }));
+  box("smart", (d.disks || []).map(x => '<div class="r"><span>' + esc(x.model) + ' <span class="note">' + esc(x.node + " " + x.dev) + '</span></span><span>' + size(x.size) + (x.life != null ? " · life " + x.life + "%" : "") + ' · <b class="' + (x.health === "PASSED" || x.health === "OK" ? "ok-t" : x.health === "UNKNOWN" ? "" : "bad-t") + '">' + esc(x.health) + '</b></span></div>'));
+  box("net", d.guests.filter(g => g.net_in != null && g.running).sort((a, b) => (b.net_in + b.net_out) - (a.net_in + a.net_out)).slice(0, 8)
+    .map(g => '<div class="r"><span>' + esc(g.name) + ' <span class="note">' + g.id + '</span></span><span>&darr; ' + rate(g.net_in) + ' &nbsp; &uarr; ' + rate(g.net_out) + '</span></div>'));
+  const upd = Object.entries(d.updates || {}).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1]).map(e => { const g = d.guests.find(x => String(x.id) === e[0]); return '<div class="r"><span>' + esc(g ? g.name : "guest") + ' <span class="note">' + e[0] + '</span></span><b>' + e[1] + '</b></div>'; });
+  if (d.updates_ts) upd.push('<div class="r note">' + (upd.length ? "" : "Everything is up to date. ") + "Checked " + new Date(d.updates_ts * 1000).toLocaleString() + '</div>');
+  box("upd", upd);
+  const s = d.speed || {}, last = (s.results || [])[(s.results || []).length - 1];
+  box("speed", s.enabled ? ['<div class="r"><span>' + (last ? '<b>&darr; ' + last.down + ' Mbit/s &nbsp; &uarr; ' + last.up + ' Mbit/s</b> &nbsp; ping ' + last.ping + ' ms <span class="note">' + new Date(last.t * 1000).toLocaleString() + '</span>' : "No result yet") + (s.error ? ' <span class="bad-t">' + esc(s.error) + '</span>' : "") +
+    '</span><button class="btn" id="speedBtn"' + (s.running ? " disabled" : "") + '>' + (s.running ? "Testing..." : "Test now") + '</button></div>'].concat((s.results || []).length > 1 ? ['<div class="r"><svg class="chart" viewBox="0 0 230 54" preserveAspectRatio="none" style="width:100%">' + line(s.results.map(r => r.down), "var(--accent)") + line(s.results.map(r => r.up), "var(--violet)") + '</svg></div>'] : []) : []);
+}
+async function showHistory(itemId, name) {
+  const m = document.getElementById("menu");
+  try {
+    const h = await (await fetch("/api/app-history?id=" + encodeURIComponent(itemId))).json(), u = h.uptime || {}, v = h.ms.map(x => x.ms);
+    m.innerHTML = '<div class="note" style="margin:0">' + esc(name) + '</div><div>Uptime 7 d: <b>' + (u.d7 == null ? "-" : u.d7 + "%") + '</b><br>Uptime 30 d: <b>' + (u.d30 == null ? "-" : u.d30 + "%") + '</b></div>' +
+      (v.length > 1 ? '<svg class="chart" viewBox="0 0 230 54">' + line(v, "var(--accent)") + '</svg><div class="note" style="margin:0">Response time, 24 h: max ' + Math.max(...v) + ' ms, last ' + v[v.length - 1] + ' ms</div>' : '<div class="note" style="margin:0">Response time graph needs a few samples.</div>');
+    m.classList.add("on");
+    m.style.left = Math.max(8, Math.min(parseFloat(m.style.left) || 8, document.documentElement.clientWidth - m.offsetWidth - 8)) + "px";
+  } catch (e) { toast("Could not load history"); }
+}
+
 function renderBookmarks(d) {
   document.getElementById("bmwrap").style.display = d.links && d.links.length ? "block" : "none";
   document.getElementById("bm").innerHTML = (d.links || []).map(b => '<a target="_blank" rel="noopener" href="' + esc(b.url) + '">' + esc(b.label) + '</a>').join("");
@@ -487,7 +540,7 @@ function renderNodes(d) {
     const ipLine = (n.ip ? 'IP <a class="port" target="_blank" rel="noopener" href="https://' + esc(n.ip) + ':8006">' + esc(n.ip) + ':8006</a> ' : "") +
                    (n.tailscale ? 'Tailscale <span class="port">' + esc(n.tailscale) + '</span>' : "");
     return '<div class="card"><div class="top"><div class="name"><span class="dot ' + (n.online ? "ok" : "") + '"></span>' + esc(n.name) +
-      '</div><div class="up">' + (n.cores ? n.cores + " cores · " : "") + uptime(n.uptime) + '</div></div>' +
+      '</div><div class="up">' + ((d.temps || {})[n.name] != null ? Math.round(d.temps[n.name]) + " °C · " : "") + (n.cores ? n.cores + " cores · " : "") + uptime(n.uptime) + '</div></div>' +
       (ipLine ? '<div class="up" style="margin-bottom:6px">' + ipLine + '</div>' : "") +
       (n.note ? '<div class="up">' + esc(n.note) + '</div>' : "") +
       meter("CPU", n.cpu + "%", Math.round(n.cpu)) +
@@ -583,7 +636,7 @@ function detailHtml(g, d) {
     '<div><h4>Resources</h4><div class="val">' + (g.cores || "?") + ' cores<br>RAM ' + gb(g.mem_used) + " / " + gb(g.mem_total) + ' GB</div>' + meter("Storage", gb(g.disk_used) + " / " + gb(g.disk_total) + " GB", dp) + '</div>' +
     '<div><h4>Tags</h4><div class="val">' + ((g.tags || []).map(t => '<span class="tag">' + esc(t) + '</span>').join("") || "-") + '</div>' +
     (g.note ? '<h4 style="margin-top:10px">Note</h4><div class="val">' + esc(g.note) + '</div>' : "") + '</div>' +
-    '<div><h4>Last backup</h4><div class="val">' + b + '</div></div>' + acts +
+    '<div><h4>Last backup</h4><div class="val">' + b + '</div></div>' + (g.net_in != null ? '<div><h4>Network</h4><div class="val">&darr; ' + rate(g.net_in) + '<br>&uarr; ' + rate(g.net_out) + '</div></div>' : "") + acts +
     '<div style="grid-column:1/-1"><h4>Trend (24 h)</h4><div class="spark">' + spark(HIST["guest:" + g.id]) + '</div></div>' +
     '</div></td></tr>';
 }
@@ -625,7 +678,7 @@ function renderGuests(d) {
 
 function render() {
   if (!DATA) return;
-  renderTiles(DATA); renderSettings(DATA); renderApps(DATA); renderWidgets(DATA); renderResources(DATA); renderBookmarks(DATA); renderNodes(DATA); renderHosts(DATA); renderServices(DATA); renderCerts(DATA); renderChips(DATA); renderGuests(DATA);
+  renderTiles(DATA); renderSettings(DATA); renderApps(DATA); renderWidgets(DATA); renderResources(DATA); renderMonitoring(DATA); renderBookmarks(DATA); renderNodes(DATA); renderHosts(DATA); renderServices(DATA); renderCerts(DATA); renderChips(DATA); renderGuests(DATA);
 }
 
 async function load() {
@@ -716,10 +769,15 @@ document.getElementById("guests").addEventListener("click", async e => {
 
 document.getElementById("menu").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.history) { e.stopPropagation(); showHistory(b.dataset.history, b.dataset.name); return; }
   document.getElementById("menu").classList.remove("on");
   if (b.dataset.act) runAction(b.dataset.act, parseInt(b.dataset.id, 10), b.dataset.name);
   else if (b.dataset.mute) setAlerts({ op: "mute", key: b.dataset.mute, minutes: parseInt(b.dataset.min, 10) }, "Muted");
   else if (b.dataset.unmute) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted");
+});
+document.getElementById("speed").addEventListener("click", async e => {
+  if (!e.target.closest("#speedBtn")) return;
+  try { await post("/api/speedtest", {}); toast("Speed test started"); load(); } catch (err) { toast(err.message); }
 });
 document.getElementById("mutes").addEventListener("click", e => { const b = e.target.closest("button[data-unmute]"); if (b) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted"); });
 document.getElementById("setForm").addEventListener("input", () => settingsDirty = true);

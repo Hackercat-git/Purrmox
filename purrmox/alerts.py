@@ -20,6 +20,8 @@ class Alerts:
         self.held = []
         self.seen_tasks = None
         self.forecast_days = a.get("disk_forecast_days", 14)
+        self.temp_limit = a.get("temp_celsius", 85)
+        self.disk_life = a.get("disk_life_percent", 20)
         self.ram = a.get("ram_percent", 90)
         self.disk = a.get("disk_percent", 90)
         self.backup_hours = a.get("backup_max_age_hours", 48)
@@ -115,6 +117,22 @@ class Alerts:
             if days is not None and days <= self.forecast_days and self._cool("forecast:" + name, 7 * 86400):
                 self.send(f"Storage on {name} full in about {days} days", "Based on the growth of the last weeks.",
                           "warn")
+
+    def evaluate_hardware(self, disks, temps):
+        """Failing or worn disks (daily) and a processor that stays too hot for three checks."""
+        for d in disks or []:
+            key = f"smart:{d['node']}:{d['dev']}"
+            if d["health"] not in ("PASSED", "OK", "UNKNOWN") and self._cool(key, 86400):
+                self.send(f"Disk problem on {d['node']}: {d['dev']}", f"{d['model']}: SMART health {d['health']}.",
+                          "bad", ping=True, critical=True)
+            if d["life"] is not None and d["life"] <= self.disk_life and self._cool(key + ":life", 7 * 86400):
+                self.send(f"Disk wearing out on {d['node']}: {d['dev']}", f"{d['model']}: {d['life']}% life left.",
+                          "warn")
+        for name, value in (temps or {}).items():
+            key = "temp:" + name
+            self.counts[key] = self.counts.get(key, 0) + 1 if value >= self.temp_limit else 0
+            if self.counts[key] >= 3 and self._cool(key):
+                self.send(f"{name} is hot: {value:.0f} C", f"Limit is {self.temp_limit} C.", "warn", ping=True)
 
     def _buttons(self, guest_id, action):
         if not guest_id or not self.controllable(guest_id):

@@ -278,6 +278,75 @@ class AlertControlTests(unittest.TestCase):
         self.assertEqual(pressed, ["reboot:9"])
 
 
+class MonitoringTests(unittest.TestCase):
+    def test_uptime_and_response_times(self):
+        import time
+        from purrmox.history import History
+        h = History(path=":memory:")
+        now = int(time.time())
+        h.record_apps([{"id": "a", "ok": True, "ms": 12}], now=now - 86400 * 10)
+        h.last_ms = 0
+        h.record_apps([{"id": "a", "ok": True, "ms": 20}], now=now)
+        h.record_apps([{"id": "a", "ok": False, "ms": 3000}], now=now)
+        u = h.uptime(now=now)["a"]
+        self.assertEqual((u["d7"], u["d30"], u["days"][-1], len(u["days"])), (50.0, 66.67, 50.0, 30))
+        self.assertEqual([x["ms"] for x in h.app_ms("a")], [20])
+
+    def test_storages_disks_and_net_rates(self):
+        from purrmox.monitoring import NetRates, physical_disks, storages
+        res = [{"type": "storage", "node": "pve", "storage": "local", "disk": 1, "maxdisk": 10, "status": "available"},
+               {"type": "storage", "node": "pve", "storage": "empty", "maxdisk": 0},
+               {"type": "lxc", "vmid": 1, "netin": 1000, "netout": 500}]
+        self.assertEqual([s["name"] for s in storages(res)], ["local"])
+        rates, summary = NetRates(), {"guests": [{"id": 1}]}
+        rates.apply(summary, res, now=100)
+        self.assertIsNone(summary["guests"][0]["net_in"])
+        res[2].update(netin=3000, netout=500)
+        rates.apply(summary, res, now=110)
+        self.assertEqual((summary["guests"][0]["net_in"], summary["guests"][0]["net_out"]), (200, 0))
+
+        class C:
+            def _get(self, path):
+                return [{"devpath": "/dev/sda", "model": "A_B", "health": "PASSED", "wearout": "N/A"}]
+
+        disk = physical_disks(C(), ["pve"])[0]
+        self.assertEqual((disk["model"], disk["life"]), ("A B", None))
+
+    def test_facts_drop_stale_temperatures(self):
+        import json
+        import tempfile
+        from purrmox.monitoring import load_facts
+        path = os.path.join(tempfile.mkdtemp(), "f.json")
+        with open(path, "w") as f:
+            json.dump({"ts": 1000, "temps": {"pve": 50}, "updates": {"102": 3}, "updates_ts": 900}, f)
+        self.assertEqual(load_facts(path, now=1100)["temps"], {"pve": 50.0})
+        old = load_facts(path, now=99999)
+        self.assertEqual((old["temps"], old["updates"]), ({}, {"102": 3}))
+        self.assertEqual(load_facts(path + "x")["updates"], {})
+
+    def test_hardware_alerts(self):
+        n = FakeNotifier()
+        a = Alerts(n, {})
+        disk = {"node": "pve", "dev": "/dev/sda", "model": "m", "health": "FAILED", "life": 10}
+        for _ in range(4):
+            a.evaluate_hardware([disk], {"pve": 91.0})
+        titles = [m[0] for m in n.msgs]
+        self.assertEqual(len(titles), 3)
+        self.assertTrue(any("hot" in x for x in titles))
+
+    def test_speedtest_stores_result_and_limits_rate(self):
+        from purrmox.history import History
+        from purrmox.monitoring import SpeedTest
+        self.assertFalse(SpeedTest({}, None).trigger())
+        h = History(path=":memory:")
+        s = SpeedTest({"enabled": True}, h)
+        s.measure = lambda: (100.0, 50.0, 9)
+        s.run()
+        self.assertEqual(h.speeds()[-1]["down"], 100.0)
+        s._last_start = 10 ** 12
+        self.assertFalse(s.trigger())
+
+
 class FavoriteTests(unittest.TestCase):
     def test_favorites_persist_and_old_hidden_ids_migrate(self):
         import json

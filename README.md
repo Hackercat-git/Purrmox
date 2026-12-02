@@ -206,3 +206,11 @@ python -m unittest discover -s tests -v
 - Storage forecast per node (needs two days of data).
 - Optional Telegram buttons to start or restart a guest: set `buttons: true` under `telegram`. Only the configured chat
   is accepted, protected guests are excluded, and the bot must not be polled by another program.
+
+## v1.6
+- Uptime over 7 and 30 days with a 30 day bar on every app tile, and a 24 h response time graph in the tile menu.
+- Server tab: all storages (including shared storage of other nodes), physical disks with SMART health and remaining
+  life, busiest guests by network traffic.
+- Processor temperature and pending apt updates per container, exported by `install/pve-host-facts.sh` on the host.
+- Optional internet speed test with history (Cloudflare endpoint).
+- Alerts for failing or worn disks and a hot processor.

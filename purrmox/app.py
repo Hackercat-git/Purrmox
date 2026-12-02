@@ -21,6 +21,7 @@ from purrmox.hosts import HostPoller
 from purrmox.integrations import Widgets
 from purrmox.links import safe_url
 from purrmox.monitor import Monitor
+from purrmox.monitoring import SpeedTest
 from purrmox.notifier import Discord, Telegram, MultiNotifier
 from purrmox.proxmox import ProxmoxClient, ProxmoxError
 from purrmox.services import ServiceChecker
@@ -59,7 +60,8 @@ def create_app(cfg, history_path="history.db"):
     alerts = Alerts(notifier, cfg, history, settings)
     hosts = HostPoller(cfg.get("hosts"), interval=cfg.get("poll_seconds", 30))
     monitor = Monitor(client, discovery, checker, certs, history, alerts, poll_seconds=cfg.get("poll_seconds", 30),
-                      hosts=hosts, apps=apps)
+                      hosts=hosts, apps=apps, facts_file=cfg.get("facts_file"))
+    speed = SpeedTest(cfg.get("speedtest"), history)
 
     bookmarks = [{"label": b.get("label") or b.get("url"), "url": safe_url(b.get("url"))}
                  for b in (cfg.get("links") or []) if isinstance(b, dict) and safe_url(b.get("url"))]
@@ -100,6 +102,13 @@ def create_app(cfg, history_path="history.db"):
         data["protected"] = sorted(protected)
         data["alert_settings"] = settings.public()
         data["forecasts"] = monitor.forecasts
+        data["uptime"] = history.uptime()
+        data["storages"] = monitor.storages
+        data["disks"] = monitor.disks or []
+        data["temps"] = monitor.facts["temps"]
+        data["updates"] = monitor.facts["updates"]
+        data["updates_ts"] = monitor.facts["updates_ts"]
+        data["speed"] = speed.get()
         data["backup_hours"] = alerts.backup_hours
         data["now"] = int(time.time())
         data["version"] = __version__
@@ -129,6 +138,19 @@ def create_app(cfg, history_path="history.db"):
         except ValueError:
             hours = 24
         return jsonify({"points": history.series(kind, name, hours)})
+
+    @app.route("/api/app-history")
+    def api_app_history():
+        iid = request.args.get("id", "")[:120]
+        return jsonify({"ms": history.app_ms(iid), "uptime": history.uptime().get(iid)})
+
+    @app.route("/api/speedtest", methods=["POST"])
+    def api_speedtest():
+        if request.headers.get("X-Purrmox") != "1":
+            return jsonify({"error": "invalid request"}), 400
+        if not speed.trigger():
+            return jsonify({"error": "speed test is off, running or was just run"}), 429
+        return jsonify({"ok": True})
 
     @app.route("/api/events")
     def api_events():
@@ -273,13 +295,14 @@ def create_app(cfg, history_path="history.db"):
         certs.start()
         notifier.start()
         monitor.start()
+        speed.start()
         if (cfg.get("discord") or {}).get("enabled") and not notifier.enabled:
             print("Discord notifications are disabled: set DISCORD_BOT_TOKEN and check channel_id.")
         if notifier.enabled and notifier.notify_start:
             notifier.send("Purrmox started", "Monitoring is active.", "info")
 
     app.purrmox = SimpleNamespace(monitor=monitor, hosts=hosts, discovery=discovery, checker=checker, certs=certs,
-                                  history=history, notifier=notifier, alerts=alerts, settings=settings, run_power=run_power, widgets=widgets, apps=apps,
+                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, widgets=widgets, apps=apps,
                                   build_status=build_status, start_background=start_background)
     return app
 
