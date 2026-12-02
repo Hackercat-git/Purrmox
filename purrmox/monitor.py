@@ -28,6 +28,7 @@ class Monitor:
         self.storages = []
         self.inventory = {"items": [], "errors": []}
         self.runs = []
+        self.hooks = []
         self.disks = None
         self._disk_ts = 0
         self._lock = threading.Lock()
@@ -88,6 +89,8 @@ class Monitor:
             self.alerts.evaluate_hosts(hosts)
         self.alerts.flush()
         self.alerts.tick(summary, self.backups, apps)
+        for hook in self.hooks:
+            hook()
 
     def get(self):
         """Return a deep copy of the latest snapshot."""

@@ -9,6 +9,7 @@ from flask import Flask, Response, jsonify, render_template, request
 
 from purrmox import __version__, auth
 from purrmox import assets
+from purrmox import wol
 from purrmox import backups as backup_info
 from purrmox.alerts import Alerts
 from purrmox.alertsettings import AlertSettings
@@ -18,6 +19,7 @@ from purrmox.config import DEFAULT_PATH, load_config
 from purrmox.discovery import Discovery
 from purrmox.exporter import to_markdown
 from purrmox.history import History
+from purrmox.hosthelper import HelperError, HostHelper
 from purrmox.hosts import HostPoller
 from purrmox.integrations import Widgets
 from purrmox.links import safe_url
@@ -25,6 +27,7 @@ from purrmox.monitor import Monitor
 from purrmox.monitoring import SpeedTest
 from purrmox.notifier import Discord, Telegram, MultiNotifier
 from purrmox.proxmox import ProxmoxClient, ProxmoxError
+from purrmox.schedules import Schedules
 from purrmox.services import ServiceChecker
 
 VALID_ACTIONS = ("start", "shutdown", "reboot")
@@ -250,11 +253,14 @@ def create_app(cfg, history_path="history.db"):
         if not guest:
             return "unknown VM or container", 404
         kind = "qemu" if guest["type"] == "VM" else "lxc"
+        target = f"{guest['name']} ({gid})"
         try:
             action_client.post(f"/nodes/{guest['node']}/{kind}/{gid}/status/{act_name}")
         except ProxmoxError as e:
+            history.add_action(source, act_name, target, False, e)
             return str(e), 502
         action_log.append(now)
+        history.add_action(source, act_name, target)
         alerts.send(f"Action executed: {act_name}", f"{guest['name']} ({guest['type']} {gid}) via {source}.", "info")
         return None, 200
 
@@ -302,10 +308,120 @@ def create_app(cfg, history_path="history.db"):
                                {"vmid": gid, "storage": bcfg["storage"], "mode": "snapshot", "compress": "zstd",
                                 "remove": 0})
         except ProxmoxError as e:
+            history.add_action("the dashboard", "backup", f"{guest['name']} ({gid})", False, e)
             return jsonify({"error": str(e)}), 502
         backup_log.append(now)
+        history.add_action("the dashboard", "backup", f"{guest['name']} ({gid})", True, bcfg["storage"])
         alerts.send("Backup started", f"{guest['name']} ({gid}) to {bcfg['storage']}.", "info")
         return jsonify({"ok": True})
+
+    helper = HostHelper(cfg.get("host_helper"))
+    helper_on = actions_on and helper.enabled
+    wake_targets = wol.targets(cfg.get("wake"))
+    schedules = Schedules(cfg.get("schedules_file", "schedules.json"))
+
+    def find_guest(gid):
+        return next((g for g in (monitor.get()["summary"] or {"guests": []})["guests"] if g["id"] == gid), None)
+
+    @app.route("/api/control")
+    def api_control():
+        guests = (monitor.get()["summary"] or {"guests": []})["guests"]
+        return jsonify({
+            "helper": helper_on, "actions": actions_on, "wake": sorted(wake_targets) if actions_on else [],
+            "guests": [{"id": g["id"], "name": g["name"], "type": g["type"], "running": g["running"],
+                        "protected": g["id"] in protected, "updates": monitor.facts["updates"].get(str(g["id"]))}
+                       for g in sorted(guests, key=lambda g: g["id"])],
+            "schedules": schedules.list(), "reboot": actions_on and "reboot" in allowed_actions,
+            "log": history.actions()})
+
+    @app.route("/api/helper", methods=["POST"])
+    def api_helper():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        if not helper_on:
+            return jsonify({"error": "the host helper is not set up"}), 403
+        body = request.get_json(silent=True) or {}
+        op = body.get("op")
+        if op not in ("units", "logs", "restart", "update", "job"):
+            return jsonify({"error": "unknown operation"}), 400
+        try:
+            gid = int(body.get("id"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "invalid id"}), 400
+        guest = find_guest(gid)
+        if not guest or guest["type"] == "VM":
+            return jsonify({"error": "unknown container"}), 404
+        changes = op in ("restart", "update")
+        words = [op, gid] + ([str(body.get("unit"))] if op in ("logs", "restart") else [])
+        target = f"{guest['name']} ({gid})" + (f" {body.get('unit')}" if op == "restart" else "")
+        if changes:
+            if gid in protected:
+                return jsonify({"error": "this guest is protected"}), 403
+            now = time.time()
+            action_log[:] = [t for t in action_log if now - t < 60]
+            if len(action_log) >= 5:
+                return jsonify({"error": "too many actions, please wait"}), 429
+            action_log.append(now)
+        try:
+            out = helper.call(*words)
+        except HelperError as e:
+            if changes:
+                history.add_action("the dashboard", op, target, False, e)
+            return jsonify({"error": str(e)}), 502
+        if changes:
+            history.add_action("the dashboard", op, target)
+            alerts.send(f"Action executed: {op}", target + " via the dashboard.", "info")
+        return jsonify(out)
+
+    @app.route("/api/wake", methods=["POST"])
+    def api_wake():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        target = wake_targets.get(str((request.get_json(silent=True) or {}).get("name")))
+        if not actions_on or not target:
+            return jsonify({"error": "unknown machine"}), 404
+        try:
+            wol.wake(target)
+        except OSError as e:
+            history.add_action("the dashboard", "wake", str(target["name"]), False, e)
+            return jsonify({"error": "could not send the wake packet"}), 502
+        history.add_action("the dashboard", "wake", str(target["name"]))
+        return jsonify({"ok": True})
+
+    @app.route("/api/schedule", methods=["POST"])
+    def api_schedule():
+        if not _csrf_ok():
+            return jsonify({"error": "invalid request"}), 400
+        if not actions_on or "reboot" not in allowed_actions:
+            return jsonify({"error": "actions are disabled"}), 403
+        body = request.get_json(silent=True) or {}
+        try:
+            if body.get("op") == "add":
+                gid = int(body.get("guest"))
+                if gid in protected or not find_guest(gid):
+                    return jsonify({"error": "this guest cannot be scheduled"}), 403
+                schedules.add(gid, body.get("time"), body.get("day", -1))
+                history.add_action("the dashboard", "schedule added", f"guest {gid} at {body.get('time')}")
+            elif body.get("op") == "remove":
+                schedules.remove(body.get("id"))
+                history.add_action("the dashboard", "schedule removed", f"schedule {body.get('id')}")
+            else:
+                return jsonify({"error": "unknown operation"}), 400
+        except (TypeError, ValueError) as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify({"ok": True})
+
+    def run_schedules(now=None):
+        for gid in schedules.due(now):
+            guest = find_guest(gid)
+            if not guest or not guest["running"]:
+                history.add_action("schedule", "reboot", f"guest {gid}", False, "skipped: not running")
+                continue
+            error, _code = run_power(gid, "reboot", "schedule")
+            if error:
+                alerts.send("Scheduled reboot failed", f"{guest['name']} ({gid}): {error}", "warn")
+
+    monitor.hooks.append(run_schedules)
 
     alerts.controllable = lambda gid: actions_on and gid not in protected
     telegram.handler = telegram_button
@@ -347,7 +463,8 @@ def create_app(cfg, history_path="history.db"):
             notifier.send("Purrmox started", "Monitoring is active.", "info")
 
     app.purrmox = SimpleNamespace(monitor=monitor, hosts=hosts, discovery=discovery, checker=checker, certs=certs,
-                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, widgets=widgets, apps=apps,
+                                  history=history, notifier=notifier, alerts=alerts, settings=settings, speed=speed, run_power=run_power, schedules=schedules,
+                                  run_schedules=run_schedules, widgets=widgets, apps=apps,
                                   build_status=build_status, start_background=start_background)
     return app
 

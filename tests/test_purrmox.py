@@ -1,8 +1,13 @@
 import os
+import time
+import tempfile
+import os
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from types import SimpleNamespace
 
 from purrmox.alerts import Alerts  # noqa: E402
 from purrmox.discovery import Discovery, guess_scheme  # noqa: E402
@@ -345,6 +350,105 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(h.speeds()[-1]["down"], 100.0)
         s._last_start = 10 ** 12
         self.assertFalse(s.trigger())
+
+
+class ControlTests(unittest.TestCase):
+    def helper(self, answers=(), cfg=None):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("hh", os.path.join(os.path.dirname(__file__), "..", "install",
+                                                                         "purrmox-host-helper.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        calls, spawned = [], []
+
+        def run(argv, timeout=60):
+            calls.append(argv)
+            for key, result in answers:
+                if key in argv:
+                    return result
+            return 0, "status: running"
+
+        d = tempfile.mkdtemp()
+        h = mod.Helper({"protected": [101], "logdir": d, "backup_storage": "b", **(cfg or {})}, run, spawned.append)
+        return mod, h, calls, spawned
+
+    def test_helper_rejects_anything_but_the_fixed_commands(self):
+        mod, h, calls, _ = self.helper()
+        for line in ("", "rm -rf /", "logs 102", "logs 102 -x", "logs 102 a;b", "logs 1 ssh", "units 102 x",
+                     "restart 102 $(id)", "update ../1"):
+            with self.assertRaises(mod.Refused, msg=line):
+                h.handle(line)
+        self.assertEqual(calls, [])
+        for line in ("restart 101 ssh", "update 101"):
+            with self.assertRaises(mod.Refused):
+                h.handle(line)
+        self.assertEqual(calls, [])
+
+    def test_helper_logs_and_restart_use_argument_lists(self):
+        _, h, calls, _ = self.helper()
+        h.handle("logs 102 docker:sonarr")
+        self.assertEqual(calls[-1], ["pct", "exec", "102", "--", "docker", "logs", "--tail", "200", "sonarr"])
+        h.handle("restart 102 jellyfin.service")
+        self.assertEqual(calls[-1][-3:], ["systemctl", "restart", "jellyfin.service"])
+
+    def test_update_never_upgrades_without_a_way_back(self):
+        _, h, calls, spawned = self.helper([("snapshot", (1, "no")), ("vzdump", (1, "full"))])
+        self.assertEqual(h.handle("update 102"), {"ok": True})
+        self.assertEqual(spawned, [102])
+        h.update(102)
+        self.assertEqual(h.job(102)["state"], "failed")
+        self.assertFalse(any("upgrade" in c for c in calls))
+        _, h, calls, _ = self.helper([("pct", (0, "status: running"))])
+        h.handle("update 102")
+        h.update(102)
+        self.assertEqual(h.job(102)["state"], "ok")
+        self.assertIn("upgrade", calls[-1])
+
+    def test_client_refuses_odd_words_and_passes_errors(self):
+        from purrmox.hosthelper import HelperError, HostHelper
+        seen = []
+
+        def runner(argv, **kw):
+            seen.append(argv)
+            return SimpleNamespace(stdout='{"error": "nope"}')
+
+        c = HostHelper({"enabled": True, "host": "h", "key": "k"}, runner)
+        with self.assertRaises(HelperError):
+            c.call("logs", 1, "a b")
+        self.assertEqual(seen, [])
+        with self.assertRaisesRegex(HelperError, "nope"):
+            c.call("ping")
+
+    def test_schedules_fire_once(self):
+        from purrmox.schedules import Schedules
+        at = lambda h, m: time.mktime((2026, 12, 2, h, m, 0, 0, 0, -1))
+        s = Schedules()
+        s.add(102, "04:30", -1, now=at(1, 0))
+        s.add(103, "00:10", -1, now=at(1, 0))
+        self.assertEqual(s.due(at(4, 29)), [])
+        self.assertEqual(s.due(at(4, 31)), [102])
+        self.assertEqual(s.due(at(4, 32)), [])
+        with self.assertRaises(ValueError):
+            s.add(102, "25:00")
+
+    def test_wake_packet(self):
+        from purrmox import wol
+        self.assertEqual(list(wol.targets([{"name": "a", "mac": "aa:bb:cc:dd:ee:ff"}, {"name": "b", "mac": "x"}])), ["a"])
+        self.assertEqual(len(wol.magic_packet("aa:bb:cc:dd:ee:ff")), 102)
+
+    def test_action_log_and_routes_need_actions(self):
+        from purrmox.app import create_app
+        d = tempfile.mkdtemp()
+        app = create_app({"proxmox": {"host": "h", "token_id": "a@pve!b", "token_secret": "x"},
+                          "apps_store": os.path.join(d, "a.json"), "alert_settings_file": os.path.join(d, "s.json"),
+                          "schedules_file": os.path.join(d, "r.json")}, history_path=":memory:")
+        app.purrmox.history.add_action("x", "reboot", "t", False, "why")
+        c = app.test_client()
+        data = c.get("/api/control").get_json()
+        self.assertEqual((data["helper"], data["log"][0]["detail"]), (False, "why"))
+        for url in ("/api/helper", "/api/wake", "/api/schedule"):
+            self.assertIn(c.post(url, json={}, headers={"X-Purrmox": "1"}).status_code, (403, 404))
+            self.assertEqual(c.post(url, json={}).status_code, 400)
 
 
 class BackupTests(unittest.TestCase):

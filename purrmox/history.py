@@ -29,7 +29,23 @@ class History:
             self.conn.execute("CREATE TABLE IF NOT EXISTS appms (ts INTEGER, id TEXT, ms INTEGER)")
             self.conn.execute("CREATE TABLE IF NOT EXISTS speed (ts INTEGER, down REAL, up REAL, ping REAL)")
             self.conn.execute("CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, title TEXT, text TEXT)")
+            self.conn.execute("CREATE TABLE IF NOT EXISTS actions "
+                              "(ts INTEGER, source TEXT, action TEXT, target TEXT, ok INTEGER, detail TEXT)")
             self.conn.commit()
+
+    def add_action(self, source, action, target, ok=True, detail="", keep_days=180):
+        now = int(time.time())
+        with self.lock:
+            self.conn.execute("INSERT INTO actions VALUES (?,?,?,?,?,?)",
+                              (now, source[:40], action[:60], target[:120], int(ok), str(detail)[:300]))
+            self.conn.execute("DELETE FROM actions WHERE ts < ?", (now - keep_days * 86400,))
+            self.conn.commit()
+
+    def actions(self, limit=100):
+        with self.lock:
+            rows = self.conn.execute("SELECT ts, source, action, target, ok, detail FROM actions "
+                                     "ORDER BY ts DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(zip(("ts", "source", "action", "target", "ok", "detail"), r)) for r in rows]
 
     def record_apps(self, apps, now=None):
         """Count every check per day for the uptime figures and keep a response time sample every five minutes."""
