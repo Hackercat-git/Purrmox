@@ -143,3 +143,9 @@ telegram:
 
 # --- v1.9 ---
 # media: {unwatched_days: 90, subtitle_languages: [nl, en]}
+
+# --- v1.10 ---
+# app_icons: true
+# family: {apps: [Jellyfin, Seerr]}                 # or {groups: [Media]}
+# auth: {guest: {username: family, password_hash: "..."}}   # add under the existing auth section
+# push: {enabled: false, subject: "mailto:you@example.com"}

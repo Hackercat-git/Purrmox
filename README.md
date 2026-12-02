@@ -232,3 +232,11 @@ python -m unittest discover -s tests -v
 - Media tab, filled from the jellyfin, seerr and sonarr widgets: now watching, requests to approve or decline,
   recently added with posters, upcoming episodes, long unwatched films, duplicates and missing subtitles.
 - Nothing on the Media tab deletes files.
+
+## v1.10
+- Ctrl+K searches apps, containers and pages. In edit mode tiles can be dragged or moved, widgets moved and hidden.
+- Tiles show the app's own favicon when it has one (`app_icons: false` switches that off).
+- Family page (`/family`) with chosen apps and new films, for an optional second account (`auth.guest`) that can
+  reach nothing else.
+- Wall display (`?wall=1`), a QR code to open the dashboard on a phone, and optional web push
+  (`push: {enabled: true}`, needs `pip install pywebpush` and a certificate the device trusts).

@@ -173,7 +173,7 @@ class Media:
         return {"films": len(movies), "unwatched": unwatched(movies, played, self.unwatched_days),
                 "duplicates": duplicates(movies), "subtitles": missing_subtitles(movies, self.languages)}
 
-    def overview(self):
+    def overview(self, only=None):
         parts = (("now", "jellyfin", 10, lambda: now_playing(self._fetch("jellyfin", "/Sessions"))),
                  ("recent", "jellyfin", 120, self._recent),
                  ("requests", "seerr", 30, self._requests),
@@ -182,7 +182,7 @@ class Media:
         out = {"errors": [], "unwatched_days": self.unwatched_days, "sources": sorted(self.sources)}
         for name, source, seconds, build in parts:
             out[name] = None
-            if source not in self.sources:
+            if source not in self.sources or (only and name not in only):
                 continue
             try:
                 out[name] = self._cached(name, seconds, build)

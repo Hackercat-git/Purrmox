@@ -198,6 +198,28 @@
   #toast { position:fixed; right:20px; bottom:20px; background:var(--card); border:1px solid var(--line); padding:11px 16px;
            border-radius:10px; box-shadow:var(--shadow); display:none; font-size:13.5px; max-width:340px; }
   footer { margin-top:30px; color:var(--muted); font-size:12px; text-align:center; }
+  .appico { position:relative; }
+  .appico img { position:absolute; inset:6px; width:calc(100% - 12px); height:calc(100% - 12px); object-fit:contain; border-radius:4px; background:var(--card); }
+  .app .mv, .wcard .mv { display:none; }
+  body.editing .apps { grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); }
+  body.editing a.app, body.editing div.app { flex-wrap:wrap; row-gap:4px; }
+  body.editing .app .appmeta { flex:1 1 calc(100% - 80px); }
+  body.editing .app .mv { display:inline; } body.editing .wcard .mv { display:inline-block; }
+  body.editing .app[draggable] { cursor:grab; }
+  .overlay { position:fixed; inset:0; z-index:40; display:none; background:rgba(0,0,0,.65); padding:8vh 16px; overflow:auto; }
+  .overlay.on { display:block; }
+  .sheet { max-width:560px; margin:0 auto; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; }
+  .sheet .search { width:100%; max-width:none; box-sizing:border-box; }
+  .hit { display:flex; justify-content:space-between; gap:12px; padding:10px 8px; border-radius:8px; cursor:pointer; }
+  .hit.sel { background:var(--accent); color:#fff; }
+  .hit.sel .note { color:#fff; }
+  .qrbox { text-align:center; } .qrbox img { width:min(100%,300px); border-radius:8px; }
+  #wall { position:fixed; inset:0; z-index:50; display:none; overflow:auto; background:var(--bg); padding:4vh 4vw; }
+  #wall.on { display:block; }
+  #wall .clock { font-size:min(18vw,170px); font-weight:700; line-height:1; }
+  #wall .big { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:18px; margin-top:4vh; font-size:20px; }
+  #wall .big > div { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:18px; }
+  #wall h3 { margin:0 0 8px; font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
 </style>
 </head>
 <body data-refresh="{{ refresh }}">
@@ -213,12 +235,19 @@
     <span class="pill">Updated <b id="updated">-</b></span>
     <a class="btn" href="/api/export.md" title="Inventory as Markdown">Export MD</a>
     <a class="btn" href="/api/export.json" title="Inventory as JSON">Export JSON</a>
+    <button class="btn" id="findBtn" title="Search (Ctrl+K)">Search</button>
+    <button class="btn" id="wallBtn" title="Wall display">Wall</button>
+    <button class="btn" id="qrBtn" title="Open on your phone">QR</button>
+    <button class="btn" id="pushBtn" style="display:none">Notify me</button>
     <button class="btn" id="theme">Theme</button>
     <a class="btn" id="logout" href="/logout" style="display:none">Sign out</a>
   </div>
 </header>
 
 <div id="err" class="err"></div>
+<div class="overlay" id="find"><div class="sheet"><input class="search" id="findq" placeholder="Apps, containers, pages..." autocomplete="off"><div id="hits"></div></div></div>
+<div class="overlay" id="qr"><div class="sheet qrbox"><img id="qrimg" alt="QR code"><div class="note" id="qrtext"></div></div></div>
+<div id="wall"><div class="clock" id="wclock"></div><div class="note" id="wdate" style="font-size:20px"></div><div class="big" id="wbig"></div><p><button class="btn" id="wallOff">Close</button></p></div>
 <nav class="tabs" id="tabs"><button class="tab" data-tab="home">Home</button><button class="tab" data-tab="server">Server</button><button class="tab" data-tab="media">Media</button><button class="tab" data-tab="backups">Backups</button><button class="tab" data-tab="control">Control</button><button class="tab" data-tab="alerts">Alerts</button></nav>
 <section class="pane" id="pane-home">
 <div class="toolbar2">
@@ -234,7 +263,7 @@
   <button class="btn" type="button" id="restoreBtn" title="Bring hidden apps back">Restore hidden</button>
 </form>
 <div id="appwrap" style="display:none"><div id="apps"></div></div>
-<div id="widgetwrap" style="display:none"><h2>Live</h2><div id="widgets" class="wgrid"></div></div>
+<div id="widgetwrap" style="display:none"><h2>Live</h2><div id="widgets" class="wgrid"></div><div class="chips" id="whidden"></div></div>
 
 </section>
 <section class="pane" id="pane-server">
@@ -542,6 +571,79 @@ function renderMedia(m) {
 async function loadMedia() {
   try { renderMedia(await (await fetch("/api/media")).json()); } catch (e) {}
 }
+const NOICON = new Set();
+let DRAG = null;
+document.addEventListener("error", e => { const t = e.target; if (t.dataset && t.dataset.icon) { NOICON.add(t.dataset.icon); t.remove(); } }, true);
+
+// --- order of tiles and widgets
+function groupIds(tile) { return [...tile.parentElement.querySelectorAll("[data-tile]")].map(t => t.dataset.tile); }
+async function saveOrder(ids) {
+  try { await post("/api/apps", { op: "order", ids: ids }); DRAG = null; await load(); } catch (err) { toast(err.message); }
+}
+function moved(ids, id, to) { const out = ids.filter(x => x !== id); out.splice(Math.max(0, Math.min(to, out.length)), 0, id); return out; }
+async function saveWidgets(change) {
+  const prefs = DATA.widget_prefs, shown = [...document.querySelectorAll("#widgets [data-wname][data-wmove='1']")].map(b => b.dataset.wname);
+  const next = { order: shown, hidden: prefs.hidden.slice() };
+  change(next);
+  try { await post("/api/apps", { op: "widgets", order: next.order, hidden: next.hidden }); DATA.widget_prefs = next; renderWidgets(DATA); } catch (err) { toast(err.message); }
+}
+
+// --- search everything
+let HITS = [], SEL = 0;
+function findHits(q) {
+  const list = [];
+  allApps(DATA || {}).forEach(i => { if (i.link) list.push({ name: i.name, kind: "app", run: () => window.open(i.link, "_blank", "noopener") }); });
+  ((DATA && DATA.guests) || []).forEach(g => list.push({ name: g.name + " (" + g.id + ")", kind: "container", run: () => { goTab("server"); const box = document.getElementById("q"); box.value = g.name; box.dispatchEvent(new Event("input")); box.scrollIntoView(); } }));
+  document.querySelectorAll(".tab").forEach(t => list.push({ name: t.textContent, kind: "page", run: () => goTab(t.dataset.tab) }));
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return list.filter(h => words.every(w => (h.name + " " + h.kind).toLowerCase().includes(w))).slice(0, 12);
+}
+function drawHits() {
+  document.getElementById("hits").innerHTML = HITS.map((h, n) => '<div class="hit' + (n === SEL ? " sel" : "") + '" data-hit="' + n + '"><span>' + esc(h.name) + '</span><span class="note">' + h.kind + '</span></div>').join("") || '<div class="note">Nothing found.</div>';
+}
+function openFind() { const f = document.getElementById("find"), q = document.getElementById("findq"); f.classList.add("on"); q.value = ""; SEL = 0; HITS = findHits(""); drawHits(); q.focus(); }
+function closeOverlays() { document.querySelectorAll(".overlay").forEach(o => o.classList.remove("on")); }
+function goTab(name) { history.replaceState(null, "", "#" + name); showTab(name); }
+function pick(n) { const h = HITS[n]; if (!h) return; closeOverlays(); h.run(); }
+
+// --- wall display
+let WALL = false, LOCK = null, EVENTS = [];
+function renderWall() {
+  if (!WALL || !DATA) return;
+  const apps = allApps(DATA).filter(i => i.ok != null), down = apps.filter(i => !i.ok);
+  const card = (t, body) => '<div><h3>' + t + '</h3>' + body + '</div>';
+  document.getElementById("wbig").innerHTML = card("Apps", '<b class="' + (down.length ? "bad-t" : "ok-t") + '">' + (apps.length - down.length) + " / " + apps.length + ' online</b>' + down.map(i => '<div class="bad-t">' + esc(i.name) + '</div>').join("")) +
+    DATA.nodes.map(n => card(esc(n.name), n.online ? "CPU " + Math.round(n.cpu) + "%<br>RAM " + (n.mem_total ? Math.round(n.mem_used / n.mem_total * 100) : 0) + "%<br>Disk " + (n.disk_total ? Math.round(n.disk_used / n.disk_total * 100) : 0) + "%" + (DATA.temps[n.name] ? "<br>" + DATA.temps[n.name] + " &deg;C" : "") : '<b class="bad-t">offline</b>')).join("") +
+    card("Latest events", EVENTS.slice(0, 5).map(e => '<div>' + esc(e.title) + ' <span class="note">' + new Date(e.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + '</span></div>').join("") || "Nothing happened.");
+}
+function tickWall() {
+  if (!WALL) return;
+  const now = new Date();
+  document.getElementById("wclock").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  document.getElementById("wdate").textContent = now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+}
+async function wallEvents() {
+  if (!WALL) return;
+  try { EVENTS = (await (await fetch("/api/events")).json()).events; renderWall(); } catch (e) {}
+}
+async function setWall(on) {
+  WALL = on; document.getElementById("wall").classList.toggle("on", on);
+  if (!on) { if (LOCK) LOCK.release().catch(() => {}); LOCK = null; if (location.search.includes("wall")) history.replaceState(null, "", "/"); return; }
+  tickWall(); renderWall(); wallEvents();
+  try { LOCK = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+
+// --- web push
+function keyBytes(text) { const b = atob(text.replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, c => c.charCodeAt(0)); }
+async function enablePush() {
+  try {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) throw new Error("This browser cannot receive push. On iPhone: add to home screen first.");
+    if (await Notification.requestPermission() !== "granted") throw new Error("Notifications were not allowed");
+    const reg = await navigator.serviceWorker.register("/sw.js"); await navigator.serviceWorker.ready;
+    const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(DATA.push) });
+    await post("/api/push", { op: "subscribe", subscription: s.toJSON() }); await post("/api/push", { op: "test" }); toast("Notifications on for this device");
+  } catch (err) { toast(err.message); }
+}
 let activeTab = "home";
 function showTab(name) {
   activeTab = ["home", "server", "media", "backups", "control", "alerts"].includes(name) ? name : "home";
@@ -571,22 +673,28 @@ function renderApps(d) {
     if (!items.length) return "";
     return '<div class="appgrp"><h2>' + esc(g.group) + '</h2><div class="apps">' + items.map(i => {
       const down = i.ok === false;
-      const inner = '<span class="appico">' + (i.icon ? esc(i.icon) : esc(i.name.slice(0, 1).toUpperCase())) + '</span><span class="appmeta"><div class="appname">' + esc(i.name) +
+      const real = d.app_icons && !NOICON.has(i.id) ? '<img alt="" data-icon="' + esc(i.id) + '" src="/api/icon?id=' + encodeURIComponent(i.id) + '">' : "";
+      const inner = '<span class="appico">' + (i.icon ? esc(i.icon) : esc(i.name.slice(0, 1).toUpperCase())) + real + '</span><span class="appmeta"><div class="appname">' + esc(i.name) +
         '</div><div class="appdesc">' + esc(i.desc || (down ? "offline" : i.ms != null ? i.ms + " ms" : "")) + bkBadge(d, i.guest) + '</div></span>' +
         (i.ok == null ? "" : '<span class="dot ' + (i.ok ? "ok" : "") + '"></span>') +
         '<button class="ibtn star' + (i.fav ? " is" : "") + '" data-fav="' + esc(i.id) + '" data-on="' + (i.fav ? 1 : 0) + '" title="Favorite">' + (i.fav ? "&#9733;" : "&#9734;") + '</button>' +
         (isMuted(d, i) ? '<span title="Alerts muted">&#128277;</span>' : "") +
         '<button class="ibtn more" data-item="' + esc(i.id) + '" title="Actions and mute">&#8943;</button>' +
+        '<button class="ibtn mv" data-move="-1" data-mid="' + esc(i.id) + '" title="Move left">&#8249;</button><button class="ibtn mv" data-move="1" data-mid="' + esc(i.id) + '" title="Move right">&#8250;</button>' +
         '<button class="del" data-id="' + esc(i.id) + '" title="Remove">&times;</button>' + upbar((d.uptime || {})[i.id]);
-      return i.link ? '<a class="app' + (down ? " down" : "") + '" target="_blank" rel="noopener" href="' + esc(i.link) + '">' + inner + '</a>'
-                    : '<div class="app' + (down ? " down" : "") + '">' + inner + '</div>';
+      const drag = ' data-tile="' + esc(i.id) + '"' + (editing ? ' draggable="true"' : "");
+      return i.link ? '<a class="app' + (down ? " down" : "") + '"' + drag + ' target="_blank" rel="noopener" href="' + esc(i.link) + '">' + inner + '</a>'
+                    : '<div class="app' + (down ? " down" : "") + '"' + drag + '>' + inner + '</div>';
     }).join("") + '</div></div>';
   }).join("") || '<div class="empty">No apps found.</div>';
 }
 
 function renderWidgets(d) {
-  const ws = d.widgets || [];
-  document.getElementById("widgetwrap").style.display = ws.length ? "block" : "none";
+  const prefs = d.widget_prefs || { order: [], hidden: [] }, all = d.widgets || [];
+  const place = w => { const n = prefs.order.indexOf(w.name); return n < 0 ? 999 : n; };
+  const ws = all.filter(w => !prefs.hidden.includes(w.name)).sort((a, b) => place(a) - place(b));
+  document.getElementById("widgetwrap").style.display = ws.length || (editing && all.length) ? "block" : "none";
+  document.getElementById("whidden").innerHTML = editing ? all.filter(w => prefs.hidden.includes(w.name)).map(w => '<button class="chip" data-wshow="' + esc(w.name) + '">Show ' + esc(w.name) + '</button>').join("") : "";
   document.getElementById("widgets").innerHTML = ws.map(w => {
     const title = w.link ? '<a target="_blank" rel="noopener" href="' + esc(w.link) + '">' + esc(w.name) + '</a>' : esc(w.name);
     const body = w.ok ? '<div class="wstats">' + w.stats.map(s => '<div><b>' + esc(s.value) + '</b><span>' + esc(s.label) + '</span></div>').join("") + '</div>' +
@@ -594,7 +702,8 @@ function renderWidgets(d) {
           (it.pct != null ? " " + it.pct + "%" : "") + '</span></div>' + (it.pct != null ? '<div class="bar"><span style="width:' + it.pct + '%"></span></div>' : "") + '</div>').join("") + '</div>' : "") +
         ((w.actions || []).length ? '<div class="wact">' + w.actions.map(a => '<button class="btn" data-w="' + esc(w.name) + '" data-a="' + esc(a.id) + '">' + esc(a.label) + '</button>').join("") + '</div>' : "")
       : '<div class="empty" style="padding:4px 0">unreachable</div>';
-    return '<div class="wcard"><div class="wt"><span class="dot ' + (w.ok ? "ok" : "") + '"></span>' + title + '</div>' + body + '</div>';
+    const tools = '<button class="btn mv" data-wmove="-1" data-wname="' + esc(w.name) + '">&#8249;</button> <button class="btn mv" data-wmove="1" data-wname="' + esc(w.name) + '">&#8250;</button> <button class="btn mv" data-whide="' + esc(w.name) + '">Hide</button>';
+    return '<div class="wcard"><div class="wt"><span class="dot ' + (w.ok ? "ok" : "") + '"></span>' + title + ' ' + tools + '</div>' + body + '</div>';
   }).join("");
 }
 
@@ -795,7 +904,8 @@ function renderGuests(d) {
 }
 
 function render() {
-  if (!DATA) return;
+  if (!DATA || DRAG) return;
+  renderWall(); document.getElementById("pushBtn").style.display = DATA.push ? "" : "none";
   renderTiles(DATA); renderSettings(DATA); renderApps(DATA); renderWidgets(DATA); renderResources(DATA); renderMonitoring(DATA); renderBookmarks(DATA); renderNodes(DATA); renderHosts(DATA); renderServices(DATA); renderCerts(DATA); renderChips(DATA); renderGuests(DATA);
 }
 
@@ -837,6 +947,7 @@ document.getElementById("editBtn").addEventListener("click", () => {
   editing = !editing; document.body.classList.toggle("editing", editing);
   document.getElementById("addForm").classList.toggle("on", editing);
   document.getElementById("editBtn").textContent = editing ? "Done" : "Edit";
+  render();
 });
 document.getElementById("addForm").addEventListener("submit", async e => {
   e.preventDefault();
@@ -941,6 +1052,51 @@ document.getElementById("pane-media").addEventListener("click", async e => {
   try { await post("/api/media/request", { id: parseInt(b.dataset.id, 10), op: b.dataset.op, title: b.dataset.title }); toast("Done"); loadMedia(); }
   catch (err) { toast(err.message); }
 });
+document.getElementById("findBtn").addEventListener("click", openFind);
+document.getElementById("findq").addEventListener("input", e => { SEL = 0; HITS = findHits(e.target.value); drawHits(); });
+document.getElementById("hits").addEventListener("click", e => { const h = e.target.closest("[data-hit]"); if (h) pick(parseInt(h.dataset.hit, 10)); });
+document.querySelectorAll(".overlay").forEach(o => o.addEventListener("click", e => { if (e.target === o) closeOverlays(); }));
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openFind(); return; }
+  if (e.key === "Escape") { closeOverlays(); if (WALL) setWall(false); return; }
+  if (!document.getElementById("find").classList.contains("on")) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); SEL = (SEL + (e.key === "ArrowDown" ? 1 : HITS.length - 1)) % (HITS.length || 1); drawHits(); }
+  else if (e.key === "Enter") { e.preventDefault(); pick(SEL); }
+});
+document.getElementById("qrBtn").addEventListener("click", () => {
+  const url = location.origin + "/";
+  document.getElementById("qrimg").src = "/api/qr?text=" + encodeURIComponent(url);
+  document.getElementById("qrtext").textContent = url;
+  document.getElementById("qr").classList.add("on");
+});
+document.getElementById("wallBtn").addEventListener("click", () => setWall(true));
+document.getElementById("wallOff").addEventListener("click", () => setWall(false));
+document.getElementById("pushBtn").addEventListener("click", enablePush);
+document.getElementById("apps").addEventListener("click", e => {
+  const b = e.target.closest("button[data-move]");
+  if (editing && e.target.closest("a.app")) e.preventDefault();
+  if (!b) return;
+  e.stopImmediatePropagation();
+  const tile = b.closest("[data-tile]"), ids = groupIds(tile);
+  saveOrder(moved(ids, b.dataset.mid, ids.indexOf(b.dataset.mid) + parseInt(b.dataset.move, 10)));
+}, true);
+document.getElementById("apps").addEventListener("dragstart", e => { const t = e.target.closest("[data-tile]"); if (!t || !editing) return; DRAG = t; e.dataTransfer.setData("text/plain", t.dataset.tile); e.dataTransfer.effectAllowed = "move"; });
+document.getElementById("apps").addEventListener("dragover", e => { const t = e.target.closest("[data-tile]"); if (DRAG && t && t.parentElement === DRAG.parentElement) e.preventDefault(); });
+document.getElementById("apps").addEventListener("drop", e => {
+  const t = e.target.closest("[data-tile]"); if (!DRAG || !t || t.parentElement !== DRAG.parentElement) return;
+  e.preventDefault();
+  const ids = groupIds(t);
+  saveOrder(moved(ids, DRAG.dataset.tile, ids.indexOf(t.dataset.tile)));
+});
+document.getElementById("apps").addEventListener("dragend", () => { DRAG = null; });
+document.getElementById("widgetwrap").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.wmove) saveWidgets(n => { n.order = moved(n.order, b.dataset.wname, n.order.indexOf(b.dataset.wname) + parseInt(b.dataset.wmove, 10)); });
+  else if (b.dataset.whide) saveWidgets(n => { n.hidden.push(b.dataset.whide); });
+  else if (b.dataset.wshow) saveWidgets(n => { n.hidden = n.hidden.filter(x => x !== b.dataset.wshow); });
+});
+setInterval(tickWall, 1000); setInterval(wallEvents, 30000);
+if (new URLSearchParams(location.search).has("wall")) setWall(true);
 document.getElementById("mutes").addEventListener("click", e => { const b = e.target.closest("button[data-unmute]"); if (b) setAlerts({ op: "unmute", key: b.dataset.unmute }, "Unmuted"); });
 document.getElementById("setForm").addEventListener("input", () => settingsDirty = true);
 document.getElementById("setForm").addEventListener("submit", e => { e.preventDefault(); setAlerts({ op: "save", quiet_start: sQs.value, quiet_end: sQe.value, summary_time: sSum.value, bundle: sBundle.checked }, "Saved"); });

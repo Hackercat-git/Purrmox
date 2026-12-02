@@ -45,8 +45,10 @@ class Apps:
             return [AUTO_GROUP + "|" + i[len(OLD_AUTO_PREFIX):] if i.startswith(OLD_AUTO_PREFIX) else i
                     for i in d.get(key, []) if isinstance(i, str)]
 
+        w = d.get("widgets") if isinstance(d.get("widgets"), dict) else {}
         return {"added": [a for a in d.get("added", []) if isinstance(a, dict)], "hidden": ids("hidden"),
-                "favorites": ids("favorites")}
+                "favorites": ids("favorites"), "order": ids("order"),
+                "widgets": {k: [x for x in w.get(k, []) if isinstance(x, str)] for k in ("order", "hidden")}}
 
     def _save(self, d):
         tmp = self.store_path + ".tmp"
@@ -132,7 +134,9 @@ class Apps:
         """Groups with live status merged in."""
         self.build()
         res = {r["name"]: r for r in self.checker.get()}
-        favorites = set(self._load()["favorites"])
+        store = self._load()
+        favorites = set(store["favorites"])
+        rank = {iid: n for n, iid in enumerate(store["order"])}
         out = []
         for g in self._groups:
             items = []
@@ -140,8 +144,39 @@ class Apps:
                 r = res.get(i["id"]) if i["check"] else None
                 items.append({**i, "ok": r["ok"] if r else None, "ms": r["ms"] if r else None,
                               "fav": i["id"] in favorites})
+            # moved tiles first in their saved order, the rest keeps the configured order
+            items.sort(key=lambda i: rank.get(i["id"], len(rank)))
             out.append({"group": g["group"], "items": items})
         return out
+
+    def set_order(self, ids):
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or len(ids) > 300:
+            raise ValueError("invalid order")
+        with self._lock:
+            known = {i["id"] for g in self._groups for i in g["items"]}
+            ids = [i for i in dict.fromkeys(ids) if i in known]
+            store = self._load()
+            store["order"] = [i for i in store["order"] if i not in ids] + ids
+            self._save(store)
+
+    def widget_prefs(self):
+        return self._load()["widgets"]
+
+    def set_widget_prefs(self, order, hidden):
+        for value in (order, hidden):
+            if not isinstance(value, list) or len(value) > 50 or not all(isinstance(x, str) for x in value):
+                raise ValueError("invalid widget settings")
+        with self._lock:
+            store = self._load()
+            store["widgets"] = {"order": [x[:60] for x in order], "hidden": [x[:60] for x in hidden]}
+            self._save(store)
+
+    def address(self, item_id):
+        """Where an app can be reached from this server: its check URL, else its link."""
+        for c in self.checker.services:
+            if c["name"] == item_id:
+                return c["url"] or c["link"]
+        return next((i["link"] for g in self._groups for i in g["items"] if i["id"] == item_id), None)
 
     def status(self):
         """Checked apps with a known state, used for outage alerts."""

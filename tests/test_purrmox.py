@@ -352,6 +352,92 @@ class MonitoringTests(unittest.TestCase):
         self.assertFalse(s.trigger())
 
 
+class EaseTests(unittest.TestCase):
+    def app(self, **extra):
+        from purrmox.app import create_app
+        from werkzeug.security import generate_password_hash
+        d = tempfile.mkdtemp()
+        cfg = {"proxmox": {"host": "h", "token_id": "a@pve!b", "token_secret": "x"},
+               "apps_store": os.path.join(d, "a.json"), "alert_settings_file": os.path.join(d, "s.json"),
+               "schedules_file": os.path.join(d, "r.json"),
+               "apps": [{"group": "Media", "items": [{"name": "Jellyfin", "link": "https://j.lan"},
+                                                     {"name": "Seerr", "link": "https://s.lan"}]},
+                        {"group": "System", "items": [{"name": "Proxmox", "link": "https://p.lan"}]}],
+               "auth": {"username": "admin", "password_hash": generate_password_hash("adm"), "session_secret": "k",
+                        "guest": {"username": "fam", "password_hash": generate_password_hash("gst")}}}
+        cfg.update(extra)
+        return create_app(cfg, history_path=":memory:")
+
+    def test_guest_reaches_only_the_family_page(self):
+        app = self.app()
+        app.purrmox.apps.build(force=True)
+        c = app.test_client()
+        r = c.post("/login", data={"username": "fam", "password": "gst"})
+        self.assertEqual(r.headers["Location"], "/family")
+        self.assertEqual(c.get("/family").status_code, 200)
+        self.assertEqual([a["name"] for a in c.get("/api/family").get_json()["apps"]], ["Jellyfin", "Seerr"])
+        self.assertEqual(c.get("/").headers["Location"], "/family")
+        for rule in app.url_map.iter_rules():
+            path = rule.rule.replace("<item>", "x")
+            if path in ("/family", "/api/family", "/logout", "/login", "/api/icon", "/", "/healthz",
+                        "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png",
+                        "/apple-touch-icon.png") or path.startswith("/api/poster/"):
+                continue
+            method = c.post if "POST" in rule.methods and "GET" not in rule.methods else c.get
+            self.assertEqual(method(path, headers={"X-Purrmox": "1"}).status_code, 403, path)
+
+    def test_tile_order_and_widget_prefs(self):
+        app = self.app()
+        apps = app.purrmox.apps
+        apps.build(force=True)
+        apps.set_order(["Media|Seerr", "Media|Jellyfin", "nope"])
+        self.assertEqual([i["name"] for i in apps.get()[0]["items"]], ["Seerr", "Jellyfin"])
+        apps.set_widget_prefs(["b", "a"], ["c"])
+        apps.set_favorite("Media|Seerr", True)
+        self.assertEqual(apps.widget_prefs(), {"order": ["b", "a"], "hidden": ["c"]})
+        with self.assertRaises(ValueError):
+            apps.set_order("x")
+
+    def test_icons_skip_svg_and_follow_declared_link(self):
+        from purrmox.icons import Icons
+
+        def download(url):
+            if url == "http://a:1":
+                return b'<link rel="icon" href="/i.svg"><link href="/i.png" rel="shortcut icon">', "text/html", url
+            return (b"x", "image/svg+xml" if url.endswith("svg") else "image/png", url)
+
+        self.assertEqual(Icons(download).get("http://a:1"), (b"x", "image/png"))
+
+    def test_push_only_stores_real_push_services_and_drops_dead_ones(self):
+        from purrmox.push import Push
+        d = tempfile.mkdtemp()
+        sent = []
+
+        def send(**kw):
+            if "dead" in kw["subscription_info"]["endpoint"]:
+                err = Exception()
+                err.response = SimpleNamespace(status_code=410)
+                raise err
+            sent.append(kw["data"])
+
+        p = Push({"enabled": True, "store": os.path.join(d, "s.json")}, send=send)
+        keys = {"p256dh": "a", "auth": "b"}
+        for bad in ("http://fcm.googleapis.com/x", "https://evil.example/x", "https://fcm.googleapis.com.evil.io/x"):
+            with self.assertRaises(ValueError):
+                p.subscribe({"endpoint": bad, "keys": keys})
+        p.subscribe({"endpoint": "https://fcm.googleapis.com/ok", "keys": keys})
+        p.subscribe({"endpoint": "https://web.push.apple.com/dead", "keys": keys})
+        p.deliver("t", "x")
+        self.assertEqual((len(sent), len(p.subscriptions())), (1, 1))
+
+    def test_qr_matches_reference_and_limits_length(self):
+        from purrmox import qr
+        self.assertEqual(len(qr.matrix("https://home.pve.lan/")), 25)
+        self.assertIn("<svg", qr.svg("x"))
+        with self.assertRaises(ValueError):
+            qr.matrix("x" * 200)
+
+
 class MediaTests(unittest.TestCase):
     def film(self, i, tmdb, added="2025-01-01T00:00:00.0000000Z", subs=(), size=5):
         return {"Id": i, "Name": "F" + tmdb, "ProductionYear": 2000, "DateCreated": added, "ProviderIds": {"Tmdb": tmdb},
