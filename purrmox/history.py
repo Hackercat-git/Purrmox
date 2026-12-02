@@ -21,6 +21,7 @@ class History:
             self.conn.execute("CREATE TABLE IF NOT EXISTS samples "
                               "(ts INTEGER, kind TEXT, name TEXT, cpu REAL, mem REAL)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx ON samples(kind, name, ts)")
+            self.conn.execute("CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, title TEXT, text TEXT)")
             self.conn.commit()
 
     def record(self, summary):
@@ -49,6 +50,21 @@ class History:
                 self.conn.executemany("INSERT INTO samples VALUES (?,?,?,?,?)", rows)
                 self.conn.commit()
         self.last_host_record = now
+
+    def add_event(self, title, text="", level="info", keep_days=30):
+        """Store one alert message and drop messages older than ``keep_days``."""
+        now = int(time.time())
+        with self.lock:
+            self.conn.execute("INSERT INTO events VALUES (?,?,?,?)", (now, level, title[:250], text[:1000]))
+            self.conn.execute("DELETE FROM events WHERE ts < ?", (now - keep_days * 86400,))
+            self.conn.commit()
+
+    def events(self, limit=100):
+        """Newest alert messages first."""
+        with self.lock:
+            rows = self.conn.execute("SELECT ts, level, title, text FROM events ORDER BY ts DESC, rowid DESC LIMIT ?",
+                                     (limit,)).fetchall()
+        return [{"t": r[0], "level": r[1], "title": r[2], "text": r[3]} for r in rows]
 
     def series(self, kind, name, hours=24, points=96):
         """Return averaged samples for the given entity, bucketed into at most ``points`` points."""

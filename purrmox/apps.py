@@ -16,7 +16,8 @@ import uuid
 from purrmox.links import safe_url
 from purrmox.services import ServiceChecker
 
-AUTO_GROUP = "Automatisch (proxy)"
+AUTO_GROUP = "From proxy"
+OLD_AUTO_PREFIX = "Automatisch (proxy)|"   # ids stored by 1.3
 
 
 def _clean(s, n):
@@ -40,7 +41,12 @@ class Apps:
                 d = json.load(f)
         except (OSError, ValueError):
             d = {}
-        return {"added": [a for a in d.get("added", []) if isinstance(a, dict)], "hidden": list(d.get("hidden", []))}
+        def ids(key):
+            return [AUTO_GROUP + "|" + i[len(OLD_AUTO_PREFIX):] if i.startswith(OLD_AUTO_PREFIX) else i
+                    for i in d.get(key, []) if isinstance(i, str)]
+
+        return {"added": [a for a in d.get("added", []) if isinstance(a, dict)], "hidden": ids("hidden"),
+                "favorites": ids("favorites")}
 
     def _save(self, d):
         tmp = self.store_path + ".tmp"
@@ -126,14 +132,32 @@ class Apps:
         """Groups with live status merged in."""
         self.build()
         res = {r["name"]: r for r in self.checker.get()}
+        favorites = set(self._load()["favorites"])
         out = []
         for g in self._groups:
             items = []
             for i in g["items"]:
                 r = res.get(i["id"]) if i["check"] else None
-                items.append({**i, "ok": r["ok"] if r else None, "ms": r["ms"] if r else None})
+                items.append({**i, "ok": r["ok"] if r else None, "ms": r["ms"] if r else None,
+                              "fav": i["id"] in favorites})
             out.append({"group": g["group"], "items": items})
         return out
+
+    def status(self):
+        """Checked apps with a known state, used for outage alerts."""
+        return [{"id": i["id"], "name": i["name"], "ok": i["ok"], "guest": i["guest"]}
+                for g in self.get() for i in g["items"] if i["ok"] is not None]
+
+    def set_favorite(self, item_id, on):
+        with self._lock:
+            store = self._load()
+            favorites = [f for f in store["favorites"] if f != item_id]
+            if on:
+                if not any(i["id"] == item_id for g in self._groups for i in g["items"]):
+                    raise ValueError("unknown app")
+                favorites.append(item_id)
+            store["favorites"] = favorites
+            self._save(store)
 
     # -- editing (web UI) ------------------------------------------------------------------------------------------
     def add(self, group, name, link, icon="", desc="", check=None):

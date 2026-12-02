@@ -116,8 +116,8 @@ telegram:
 # widget_seconds: 60
 
 # --- v1.3 ---
-# apps_store: apps_extra.json        # apps toegevoegd/verborgen via de web-UI (Bewerken-knop)
-# npm_hosts_file: /var/lib/purrmox/npm_hosts.json   # export van NPM-hosts; verschijnen automatisch in groep "Automatisch (proxy)"
-# Per app-item: guest: 102           # Proxmox-gast-id, toont back-upbadge
-# Extra widget-types: transmission (user + key_env wachtwoord), pihole (key_env = webwachtwoord)
-# Widgets met key_env zonder gevulde omgevingsvariabele blijven verborgen.
+# apps_store: apps_extra.json        # apps added, hidden or starred in the web UI
+# npm_hosts_file: /var/lib/purrmox/npm_hosts.json   # export of proxy hosts, shown in the "From proxy" group
+# Per app item: guest: 102           # Proxmox guest id: backup badge and, with actions enabled, a start/restart menu
+# Extra widget types: transmission (user + key_env password), pihole (key_env = web password)
+# Widgets whose key_env variable is empty stay hidden.

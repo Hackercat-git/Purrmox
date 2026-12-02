@@ -53,8 +53,8 @@ def jellyfin(base, key, user=None):
     sessions = _get(base + "/Sessions", headers)
     playing = [s for s in sessions if s.get("NowPlayingItem")]
     items = [_item(s["NowPlayingItem"].get("Name", "?"), s.get("UserName", "")) for s in playing[:ITEM_LIMIT]]
-    stats = [_stat("Films", counts.get("MovieCount", 0)), _stat("Series", counts.get("SeriesCount", 0)),
-             _stat("Nummers", counts.get("SongCount", 0)), _stat("Speelt nu", len(playing))]
+    stats = [_stat("Movies", counts.get("MovieCount", 0)), _stat("Series", counts.get("SeriesCount", 0)),
+             _stat("Songs", counts.get("SongCount", 0)), _stat("Playing now", len(playing))]
     return stats, items
 
 
@@ -64,15 +64,15 @@ def jellyfin_scan(base, key, user=None):
 
 # --- Seerr --------------------------------------------------------------------------------------------------------
 
-REQUEST_STATUS = {1: "wacht op akkoord", 2: "goedgekeurd", 3: "geweigerd"}
-MEDIA_STATUS = {3: "bezig", 4: "deels beschikbaar", 5: "beschikbaar"}
+REQUEST_STATUS = {1: "pending approval", 2: "approved", 3: "declined"}
+MEDIA_STATUS = {3: "processing", 4: "partly available", 5: "available"}
 
 
 def seerr(base, key, user=None):
     headers = {"X-Api-Key": key}
     c = _get(base + "/api/v1/request/count", headers)
-    stats = [_stat("Wacht op akkoord", c.get("pending", 0)), _stat("Bezig", c.get("processing", 0)),
-             _stat("Beschikbaar", c.get("available", 0))]
+    stats = [_stat("Pending", c.get("pending", 0)), _stat("Processing", c.get("processing", 0)),
+             _stat("Available", c.get("available", 0))]
     items = []
     recent = _get(base + f"/api/v1/request?take={ITEM_LIMIT}&sort=added", headers).get("results", [])
     for r in recent:
@@ -96,7 +96,7 @@ def _arr(version, title_of, params):
         headers = {"X-Api-Key": key}
         queue = _get(f"{base}/api/{version}/queue?pageSize={ITEM_LIMIT}&{params}", headers)
         missing = _get(f"{base}/api/{version}/wanted/missing?pageSize=1", headers)
-        stats = [_stat("In wachtrij", queue.get("totalRecords", 0)), _stat("Ontbrekend", missing.get("totalRecords", 0))]
+        stats = [_stat("Queued", queue.get("totalRecords", 0)), _stat("Missing", missing.get("totalRecords", 0))]
         items = [_item(title_of(r), r.get("status", ""), _pct(r.get("size", 0), r.get("sizeleft", 0)))
                  for r in queue.get("records", [])]
         return stats, items
@@ -131,8 +131,8 @@ def transmission(base, key, user=None):
     r.raise_for_status()
     ts = r.json()["arguments"]["torrents"]
     down = [t for t in ts if t.get("status") == 4]
-    stats = [_stat("Downloaden", len(down)), _stat("Omlaag", _rate(sum(t.get("rateDownload", 0) for t in ts))),
-             _stat("Omhoog", _rate(sum(t.get("rateUpload", 0) for t in ts))), _stat("Totaal", len(ts))]
+    stats = [_stat("Downloading", len(down)), _stat("Down", _rate(sum(t.get("rateDownload", 0) for t in ts))),
+             _stat("Up", _rate(sum(t.get("rateUpload", 0) for t in ts))), _stat("Total", len(ts))]
     items = [_item(t["name"], _rate(t.get("rateDownload", 0)), round(t.get("percentDone", 0) * 100))
              for t in down[:ITEM_LIMIT]]
     return stats, items
@@ -151,8 +151,8 @@ def pihole(base, key, user=None):
         except requests.RequestException:
             pass
     q = s.get("queries", {})
-    return [_stat("Queries vandaag", q.get("total", 0)), _stat("Geblokkeerd", f"{round(q.get('percent_blocked', 0))}%"),
-            _stat("Domeinen op lijst", s.get("gravity", {}).get("domains_being_blocked", 0))], []
+    return [_stat("Queries today", q.get("total", 0)), _stat("Blocked", f"{round(q.get('percent_blocked', 0))}%"),
+            _stat("Domains on list", s.get("gravity", {}).get("domains_being_blocked", 0))], []
 
 
 TYPES = {
@@ -164,7 +164,7 @@ TYPES = {
     "transmission": transmission,
     "pihole": pihole,
 }
-ACTIONS = {"jellyfin": {"scan": ("Scan bibliotheek", jellyfin_scan)}}
+ACTIONS = {"jellyfin": {"scan": ("Scan library", jellyfin_scan)}}
 
 
 class Widgets:
