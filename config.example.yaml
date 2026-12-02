@@ -102,3 +102,22 @@ telegram:
   enabled: false
   bot_token: "YOUR-BOT-TOKEN"
   chat_id: "YOUR-CHAT-ID"
+
+# App launcher (the home page): groups of apps with a link and an optional health check (`check` = URL, or `tcp`).
+# apps:
+#   - group: "Media"
+#     items:
+#       - {name: "Jellyfin", link: "https://jellyfin.example.lan", check: "http://192.168.1.10:8096", desc: "Films", icon: "🎬"}
+
+# Live statistics (types: jellyfin, seerr, sonarr, radarr, lidarr). Keys come from environment variables
+# (purrmox.env), never from this file.
+# widgets:
+#   - {name: "Jellyfin", type: jellyfin, url: "http://192.168.1.10:8096", link: "https://jellyfin.example.lan", key_env: "JELLYFIN_KEY"}
+# widget_seconds: 60
+
+# --- v1.3 ---
+# apps_store: apps_extra.json        # apps toegevoegd/verborgen via de web-UI (Bewerken-knop)
+# npm_hosts_file: /var/lib/purrmox/npm_hosts.json   # export van NPM-hosts; verschijnen automatisch in groep "Automatisch (proxy)"
+# Per app-item: guest: 102           # Proxmox-gast-id, toont back-upbadge
+# Extra widget-types: transmission (user + key_env wachtwoord), pihole (key_env = webwachtwoord)
+# Widgets met key_env zonder gevulde omgevingsvariabele blijven verborgen.

@@ -198,3 +198,154 @@ class SetupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WidgetTests(unittest.TestCase):
+    def test_widgets_ignore_unknown_types_and_missing_urls(self):
+        from purrmox.integrations import Widgets
+        w = Widgets([{"type": "nope", "url": "http://x"}, {"type": "jellyfin"}, {"type": "seerr", "url": "http://x"},
+                     {"type": "seerr", "url": "http://x", "key_env": "PURRMOX_TEST_UNSET"}])
+        self.assertEqual(len(w.widgets), 1)
+
+    def test_unreachable_widget_is_reported_not_raised(self):
+        from purrmox.integrations import Widgets
+        w = Widgets([{"type": "seerr", "name": "S", "url": "http://127.0.0.1:9", "key": "x"}])
+        w.refresh()
+        res = w.get()
+        self.assertFalse(res[0]["ok"])
+        self.assertEqual(res[0]["stats"], [])
+
+    def test_parsers(self):
+        from unittest import mock
+        from purrmox import integrations as i
+        calls = [{"pending": 2, "processing": 1, "available": 9},
+                 {"results": [{"type": "movie", "status": 2, "media": {"tmdbId": 5, "status": 5}}]},
+                 {"title": "Obsession"}]
+        with mock.patch.object(i, "_get", side_effect=calls):
+            stats, items = i.seerr("http://s", "k")
+        self.assertEqual(stats[0]["value"], 2)
+        self.assertEqual(items[0]["title"], "Obsession")
+        self.assertEqual(items[0]["sub"], "beschikbaar")
+        queue = {"totalRecords": 1, "records": [{"movie": {"title": "Film"}, "size": 100, "sizeleft": 25, "status": "downloading"}]}
+        with mock.patch.object(i, "_get", side_effect=[queue, {"totalRecords": 3}]):
+            stats, items = i.TYPES["radarr"]("http://s", "k")
+        self.assertEqual([x["value"] for x in stats], [1, 3])
+        self.assertEqual(items[0]["pct"], 75)
+
+    def test_transmission_handles_session_id_handshake(self):
+        from unittest import mock
+        from purrmox import integrations as i
+
+        class R:
+            def __init__(self, code, data=None, headers=None):
+                self.status_code, self._d, self.headers = code, data, headers or {}
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return self._d
+        ts = {"arguments": {"torrents": [{"name": "A", "status": 4, "percentDone": 0.5, "rateDownload": 2_000_000, "rateUpload": 0}]}}
+        with mock.patch.object(i.requests, "post", side_effect=[R(409, headers={"X-Transmission-Session-Id": "x"}), R(200, ts)]):
+            stats, items = i.transmission("http://t", "pw", "u")
+        self.assertEqual(stats[0]["value"], 1)
+        self.assertEqual(items[0]["pct"], 50)
+        self.assertEqual(stats[1]["value"], "2.0 MB/s")
+
+
+class AppsTests(unittest.TestCase):
+    def test_apps_in_status(self):
+        from purrmox.app import create_app
+        cfg = {"proxmox": {"host": "127.0.0.1", "token_id": "a@pve!b", "token_secret": "x"},
+               "apps": [{"group": "Media", "items": [{"name": "Jellyfin", "url": "http://127.0.0.1:9", "icon": "J"},
+                                                    {"name": "Bad", "link": "javascript:alert(1)"}]}]}
+        app = create_app(cfg, history_path=":memory:")
+        data = app.purrmox.build_status()
+        items = data["apps"][0]["items"]
+        self.assertEqual(items[0]["name"], "Jellyfin")
+        self.assertIsNone(items[1]["link"])
+
+
+class AppsManagerTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+
+    def make(self, **extra):
+        from purrmox.apps import Apps
+        cfg = {"apps": [{"group": "G", "items": [{"name": "A", "link": "https://a.lan", "check": "http://127.0.0.1:9"}]}],
+               "apps_store": os.path.join(self.dir, "store.json"), **extra}
+        a = Apps(cfg)
+        a.build(force=True)
+        return a
+
+    def test_add_remove_and_hide(self):
+        a = self.make()
+        a.add("Nieuw", "B", "https://b.lan")
+        names = [i["name"] for g in a.get() for i in g["items"]]
+        self.assertEqual(names, ["A", "B"])
+        added = next(i for g in a.get() for i in g["items"] if i["name"] == "B")
+        a.remove(added["id"])                                   # an added app is deleted
+        a.remove("G|A")                                         # a configured app is only hidden
+        self.assertEqual(a.get(), [])
+        a.restore_hidden()
+        self.assertEqual([i["name"] for g in a.get() for i in g["items"]], ["A"])
+
+    def test_rejects_unsafe_link(self):
+        a = self.make()
+        with self.assertRaises(ValueError):
+            a.add("G", "X", "javascript:alert(1)")
+
+    def test_npm_import_skips_known_links(self):
+        import json
+        path = os.path.join(self.dir, "npm.json")
+        json.dump([{"domain": "a.lan", "forward_host": "1.1.1.1", "forward_port": 80, "scheme": "http"},
+                   {"domain": "new.lan", "forward_host": "2.2.2.2", "forward_port": 8080, "scheme": "https"}], open(path, "w"))
+        a = self.make(npm_hosts_file=path)
+        auto = [g for g in a.get() if g["group"].startswith("Automatisch")]
+        self.assertEqual([i["name"] for i in auto[0]["items"]], ["new"])
+
+
+class LoginTests(unittest.TestCase):
+    def client(self):
+        from werkzeug.security import generate_password_hash
+        from purrmox.app import create_app
+        os.environ.pop("X", None)
+        cfg = {"proxmox": {"host": "127.0.0.1", "token_id": "a@pve!b", "token_secret": "x"},
+               "auth": {"username": "u", "password_hash": generate_password_hash("pw"), "session_secret": "s"}}
+        app = create_app(cfg, history_path=":memory:")
+        app.config["TESTING"] = True
+        return app.test_client()
+
+    def test_browser_is_redirected_and_api_gets_401(self):
+        c = self.client()
+        self.assertEqual(c.get("/", headers={"Accept": "text/html"}).status_code, 302)
+        self.assertEqual(c.get("/api/status").status_code, 401)
+
+    def test_login_sets_session_and_wrong_password_fails(self):
+        c = self.client()
+        self.assertEqual(c.post("/login", data={"username": "u", "password": "bad"}).status_code, 401)
+        r = c.post("/login", data={"username": "u", "password": "pw", "next": "/"})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(c.get("/api/status").status_code, 200)
+
+    def test_open_redirect_is_blocked(self):
+        c = self.client()
+        r = c.post("/login", data={"username": "u", "password": "pw", "next": "//evil.example"})
+        self.assertEqual(r.headers["Location"], "/")
+
+    def test_basic_auth_still_works_and_pwa_assets_are_public(self):
+        import base64
+        c = self.client()
+        tok = base64.b64encode(b"u:pw").decode()
+        self.assertEqual(c.get("/api/status", headers={"Authorization": "Basic " + tok}).status_code, 200)
+        self.assertEqual(c.get("/manifest.webmanifest").status_code, 200)
+        png = c.get("/icon-192.png")
+        self.assertEqual(png.status_code, 200)
+        self.assertEqual(png.data[1:4], b"PNG")
+
+    def test_edit_endpoints_require_csrf_header(self):
+        c = self.client()
+        c.post("/login", data={"username": "u", "password": "pw"})
+        self.assertEqual(c.post("/api/apps", json={"op": "restore"}).status_code, 400)
+        self.assertEqual(c.post("/api/apps", json={"op": "restore"}, headers={"X-Purrmox": "1"}).status_code, 200)

@@ -18,3 +18,7 @@ venv/
 # Editors
 .idea/
 .vscode/
+
+# Session key and UI-added apps
+.session_key
+apps_extra.json
