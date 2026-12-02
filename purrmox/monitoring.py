@@ -91,9 +91,11 @@ class SpeedTest:
         self._lock = threading.Lock()
 
     def measure(self):
-        start = time.time()
-        requests.get(f"{SPEED_URL}/__down?bytes=0", timeout=10).raise_for_status()
-        ping = (time.time() - start) * 1000
+        with requests.Session() as s:   # the first request pays for DNS and TLS, the second one is the latency
+            s.get(f"{SPEED_URL}/__down?bytes=0", timeout=10).raise_for_status()
+            start = time.time()
+            s.get(f"{SPEED_URL}/__down?bytes=0", timeout=10).raise_for_status()
+            ping = (time.time() - start) * 1000
         start, size = time.time(), 0
         with requests.get(f"{SPEED_URL}/__down?bytes={self.down_bytes}", stream=True, timeout=30) as r:
             r.raise_for_status()
