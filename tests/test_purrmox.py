@@ -957,6 +957,11 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(r.status_code, 302)
         self.assertEqual(c.get("/api/status").status_code, 200)
 
+    def test_login_page_can_show_the_password(self):
+        page = self.client().get("/login").get_data(as_text=True)
+        self.assertIn('<button type="button" id="show"', page)
+        self.assertIn('name="password" type="password"', page)
+
     def test_open_redirect_is_blocked(self):
         c = self.client()
         r = c.post("/login", data={"username": "u", "password": "pw", "next": "//evil.example"})
