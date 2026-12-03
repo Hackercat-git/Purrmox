@@ -28,14 +28,21 @@ LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f14;color:#e8eef5;
 font-family:system-ui,sans-serif}form{background:#151d27;border:1px solid #243042;border-radius:16px;padding:28px;
-width:min(92vw,340px);display:grid;gap:12px}h1{margin:0 0 4px;font-size:20px}input,button{font-size:16px;padding:12px;
+box-sizing:border-box;width:min(92vw,396px);display:grid;gap:12px}h1{margin:0 0 4px;font-size:20px}input,button{font-size:16px;padding:12px;
 border-radius:10px;border:1px solid #243042;background:#111820;color:inherit}button{background:#4c9aff;border:0;
-font-weight:600;cursor:pointer}.e{color:#f85149;font-size:14px}</style></head><body>
+font-weight:600;cursor:pointer}.e{color:#f85149;font-size:14px}
+.pw{display:flex;gap:8px}.pw input{flex:1;min-width:0}.pw button{background:#111820;border:1px solid #243042;
+font-size:14px;font-weight:400;min-width:64px}</style></head><body>
 <form method="post" action="/login"><h1>Purrmox</h1>%(error)s
 <input name="username" placeholder="Username" autocomplete="username" autofocus required>
-<input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+<div class="pw"><input id="password" name="password" type="password" placeholder="Password" autocomplete="current-password"
+required><button type="button" id="show" aria-label="Show password" aria-pressed="false">Show</button></div>
 %(code)s
-<input type="hidden" name="next" value="%(next)s"><button>Sign in</button></form></body></html>"""
+<input type="hidden" name="next" value="%(next)s"><button>Sign in</button></form>
+<script>var b=document.getElementById("show"),p=document.getElementById("password");
+b.onclick=function(){var on=p.type==="password";p.type=on?"text":"password";b.textContent=on?"Hide":"Show";
+b.setAttribute("aria-label",(on?"Hide":"Show")+" password");b.setAttribute("aria-pressed",String(on));p.focus()};
+p.form.onsubmit=function(){p.type="password"};</script></body></html>"""
 
 
 def enabled(cfg):
